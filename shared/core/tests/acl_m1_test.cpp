@@ -2211,6 +2211,12 @@ TEST(AclM7Test, JavaEnsureDownloadsOfficialFixtureAndReusesAcrossVersions) {
   AclCore* core = create_core(temp);
   ASSERT_NE(core, nullptr);
   parse_result(acl_bootstrap(core, "{}"));
+  auto detected = parse_result(acl_java_detect(core, "{}"));
+  for (const auto& candidate : detected["data"]["candidates"]) {
+    if (text(candidate["source"]) == "system" && candidate["major"].get<int>() >= 21) {
+      GTEST_SKIP() << "compatible system Java is installed; managed download fixture requires no system Java 21+";
+    }
+  }
   const fs::path runtime_fixture = temp.root / "java-runtime-fixture";
   const fs::path java_src = runtime_fixture / "bin" / "java";
   write_file(java_src,
@@ -2305,6 +2311,12 @@ TEST(AclM7Test, JavaDiagnoseAndRepairHandleFilesJavaMemoryJvmModsAndLogs) {
   AclCore* core = create_core(temp);
   ASSERT_NE(core, nullptr);
   parse_result(acl_bootstrap(core, "{}"));
+  auto detected = parse_result(acl_java_detect(core, "{}"));
+  for (const auto& candidate : detected["data"]["candidates"]) {
+    if (text(candidate["source"]) == "system" && candidate["major"].get<int>() >= 21) {
+      GTEST_SKIP() << "compatible system Java is installed; managed download fixture requires no system Java 21+";
+    }
+  }
   const fs::path fixture = temp.root / "diagnose-fixture";
   const fs::path asset_base = fixture / "objects";
   const std::string asset_hash = "9f7bf4f94fb4daebbe12feb94a1e60ccf1a9d492";
