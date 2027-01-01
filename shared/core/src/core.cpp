@@ -3337,7 +3337,7 @@ std::string mirror_speed_probe_url(const DownloadMirrorDefinition& mirror) {
       "https://resources.download.minecraft.net/b6/b6955f323aa2f2eb7f6b480c9d2f053f6a314b50", mirror);
 }
 
-constexpr int kDownloadProbeAlgorithm = 4;
+constexpr int kDownloadProbeAlgorithm = 5;
 constexpr long long kDownloadProbeAutoTtlSeconds = 30 * 60;
 constexpr long long kDownloadProbeManualTtlSeconds = 5 * 60;
 constexpr long long kDownloadProbeFailureTtlSeconds = 20;
@@ -6215,6 +6215,59 @@ std::string url_host_key(const std::string& url) {
   return lowercase_ascii(url.substr(start, slash == std::string::npos ? std::string::npos : slash - start));
 }
 
+std::string resolve_mirror_direct_url(const std::string& url) {
+  if (url.rfind("http://", 0) != 0 && url.rfind("https://", 0) != 0) {
+    return {};
+  }
+  const std::string host_key = url_host_key(url);
+  if (host_key.find("bangbang93.com") == std::string::npos) {
+    return {};
+  }
+  static std::atomic<std::uint64_t> redirect_counter{0};
+  std::error_code ec;
+  const fs::path base = fs::temp_directory_path() /
+                        ("acl-redirect-" + std::to_string(redirect_counter.fetch_add(1) + 1));
+  const fs::path header_path = path_from_utf8(path_utf8(base) + ".hdr");
+  const fs::path body_path = path_from_utf8(path_utf8(base) + ".body");
+  fs::remove(header_path, ec);
+  ec.clear();
+  fs::remove(body_path, ec);
+  ec.clear();
+#ifdef _WIN32
+  const std::string quoted_header = shell_quote_double(path_utf8(header_path));
+  const std::string quoted_body = shell_quote_double(path_utf8(body_path));
+  const std::string quoted_url = shell_quote_double(url);
+  const std::string redirect = " >NUL 2>NUL";
+#else
+  const std::string quoted_header = shell_quote_single(path_utf8(header_path));
+  const std::string quoted_body = shell_quote_single(path_utf8(body_path));
+  const std::string quoted_url = shell_quote_single(url);
+  const std::string redirect = " >/dev/null 2>&1";
+#endif
+  const std::string command = "curl -sS --connect-timeout 4 --max-time 8 -D " + quoted_header + " -o " +
+                              quoted_body + " " + quoted_url + redirect;
+  const int status = run_shell_command(command.c_str());
+  std::string location;
+  if (status == 0) {
+    std::ifstream input(header_path, std::ios::binary);
+    std::string line;
+    while (std::getline(input, line)) {
+      const std::string trimmed = trim_ascii(line);
+      const std::string lower = lowercase_ascii(trimmed);
+      if (lower.rfind("location:", 0) == 0) {
+        location = trim_ascii(trimmed.substr(9));
+      }
+    }
+  }
+  fs::remove(header_path, ec);
+  fs::remove(body_path, ec);
+  if (location.rfind("https://", 0) != 0 && location.rfind("http://", 0) != 0) {
+    return {};
+  }
+  return location;
+}
+
+
 bool url_accepts_ranges(const std::string& url) {
   if (url.rfind("http://", 0) != 0 && url.rfind("https://", 0) != 0) {
     return false;
@@ -6330,36 +6383,88 @@ bool try_chunked_download_for_url(const BatchTask& task, const std::vector<std::
     error_message = "file is too small for ranged download";
     return false;
   }
-  std::vector<std::string> range_candidates;
-  for (const auto& url : candidate_urls) {
-    if (url.find(".part") != std::string::npos) {
-      continue;
+  struct RangedMirrorUrl {
+    std::string url;
+    std::string redirect_source;
+  };
+  std::vector<RangedMirrorUrl> range_candidates;
+  auto add_range_candidate = [&](const std::string& effective, const std::string& source) {
+    if (effective.find(".part") != std::string::npos) {
+      return;
     }
-    if (url.rfind("http://", 0) == 0 || url.rfind("https://", 0) == 0) {
-      if (std::find(range_candidates.begin(), range_candidates.end(), url) == range_candidates.end()) {
-        range_candidates.push_back(url);
+    if (effective.rfind("http://", 0) != 0 && effective.rfind("https://", 0) != 0) {
+      return;
+    }
+    for (const auto& existing : range_candidates) {
+      if (existing.url == effective) {
+        return;
       }
     }
+    range_candidates.push_back({effective, source});
+  };
+  bool resolved_bmclapi = false;
+  for (const auto& url : candidate_urls) {
+    if (url.find("bangbang93.com") != std::string::npos) {
+      if (resolved_bmclapi) {
+        continue;
+      }
+      // Resolve OpenBMCLAPI/BMCLAPI redirector URLs exactly once.  The
+      // returned signed node URL accepts parallel ranges, while every hit on
+      // the redirector itself costs one of the ten requests allowed per
+      // minute (the old code resolved the same URL twice per file).
+      const std::string direct = resolve_mirror_direct_url(url);
+      if (!direct.empty()) {
+        resolved_bmclapi = true;
+        add_range_candidate(direct, url);
+        continue;
+      }
+    }
+    add_range_candidate(url, std::string());
   }
   if (range_candidates.empty()) {
     error_message = "no ranged-capable mirrors";
     return false;
   }
-  std::vector<bool> accepts_range(range_candidates.size(), false);
+  // Probe every candidate with a small parallel range sample.  A redirector
+  // can hand out a volunteer node that starts with a burst and then throttles
+  // to a couple of hundred kilobytes per second; picking blindly by list
+  // order used to make the whole large file crawl on that node.  The sample
+  // both verifies range support and ranks mirrors by actual throughput, so
+  // the fastest one serves all chunks and slower ones stay as retries.
+  std::vector<DownloadEndpointProbe> range_probes(range_candidates.size());
   {
     std::vector<std::thread> probes;
     probes.reserve(range_candidates.size());
     for (std::size_t index = 0; index < range_candidates.size(); ++index) {
-      probes.emplace_back([&, index]() { accepts_range[index] = url_accepts_ranges(range_candidates[index]); });
+      probes.emplace_back([&, index]() {
+        range_probes[index] =
+            probe_download_endpoint_parallel(range_candidates[index].url, 3, 2, 256ULL * 1024ULL);
+      });
     }
     for (auto& probe : probes) {
       probe.join();
     }
   }
-  std::vector<std::string> urls;
+  std::vector<std::size_t> candidate_order;
   for (std::size_t index = 0; index < range_candidates.size(); ++index) {
-    if (accepts_range[index]) {
-      urls.push_back(range_candidates[index]);
+    if (range_probes[index].ok) {
+      candidate_order.push_back(index);
+    }
+  }
+  std::stable_sort(candidate_order.begin(), candidate_order.end(), [&](std::size_t left, std::size_t right) {
+    return range_probes[left].speedBytesPerSecond > range_probes[right].speedBytesPerSecond;
+  });
+  std::vector<RangedMirrorUrl> urls;
+  for (std::size_t index : candidate_order) {
+    urls.push_back(range_candidates[index]);
+  }
+  if (urls.empty()) {
+    // Some mirrors reject ranged probes with a redirect but still serve a
+    // single ranged stream, so keep the original candidates as a fallback.
+    for (const auto& candidate : range_candidates) {
+      if (url_accepts_ranges(candidate.url)) {
+        urls.push_back(candidate);
+      }
     }
   }
   if (urls.empty()) {
@@ -6367,17 +6472,18 @@ bool try_chunked_download_for_url(const BatchTask& task, const std::vector<std::
     return false;
   }
 
-  
-  
-  
-  
-  constexpr std::uint64_t kMinPartBytes = 1024ULL * 1024ULL;
-  constexpr int kMaxPartsPerFile = 32;
+  // ProjBobcat / LauncherX style ranged transfer: split one large file into
+  // contiguous segments, then run every segment in a single curl multi process
+  // so the connections and TLS handshakes are shared and each chunk is fetched
+  // once instead of spawning one process per chunk. Large files use up to 64
+  // parallel range streams to saturate high-bandwidth CDN mirrors.
+  constexpr std::uint64_t kMinPartBytes = 512ULL * 1024ULL;
+  constexpr int kMaxPartsPerFile = 48;
   std::uint64_t desired_parts = size / kMinPartBytes;
   if (desired_parts < 1) {
     desired_parts = 1;
   }
-  const int max_workers = std::min({kMaxPartsPerFile, parallel_max, 64});
+  const int max_workers = std::min({kMaxPartsPerFile, parallel_max, 48});
   const int part_count = static_cast<int>(std::max<std::uint64_t>(
       1, std::min<std::uint64_t>(desired_parts, static_cast<std::uint64_t>(max_workers))));
   if (part_count < 2) {
@@ -6456,12 +6562,28 @@ bool try_chunked_download_for_url(const BatchTask& task, const std::vector<std::
     if (missing.empty()) {
       break;
     }
-    const std::string& url = urls[static_cast<std::size_t>(attempt) % urls.size()];
+    if (attempt > 0) {
+      for (auto& candidate : urls) {
+        if (!candidate.redirect_source.empty()) {
+          const std::string refreshed = resolve_mirror_direct_url(candidate.redirect_source);
+          if (!refreshed.empty()) {
+            candidate.url = refreshed;
+          }
+        }
+      }
+    }
+    // Use the fastest mirror (chosen by the benchmark) for every chunk on
+    // the first attempt.  Spreading chunks across a slow secondary mirror made
+    // half the file crawl at the fallback mirror's speed.  Only failed chunks
+    // rotate to other mirrors on retry.
     std::vector<CurlMultiTransfer> transfers;
     transfers.reserve(missing.size());
     for (int index : missing) {
+      std::size_t mirror_index = attempt == 0
+                                     ? 0
+                                     : (static_cast<std::size_t>(index) + static_cast<std::size_t>(attempt)) % urls.size();
       CurlMultiTransfer transfer;
-      transfer.url = url;
+      transfer.url = urls[mirror_index].url;
       transfer.output = chunk_path_for(index);
       transfer.ranged = true;
       transfer.start = part_starts[index];
@@ -6478,25 +6600,54 @@ bool try_chunked_download_for_url(const BatchTask& task, const std::vector<std::
     std::string command;
 #ifdef _WIN32
     command = "curl -fsSL --parallel --parallel-immediate --parallel-max " + std::to_string(current_parallel) +
-              " --create-dirs --connect-timeout 8 --max-time 1200 --retry 1 --retry-delay 1 --speed-limit 16384 --speed-time 20 -K " +
+              " --create-dirs --connect-timeout 8 --max-time 1200 --retry 1 --retry-delay 1 --speed-limit 8192 --speed-time 10 -K " +
               shell_quote_double(path_utf8(config_path)) + " >NUL 2>NUL";
 #else
     command = "curl -fsSL --parallel --parallel-immediate --parallel-max " + std::to_string(current_parallel) +
-              " --create-dirs --connect-timeout 8 --max-time 1200 --retry 1 --retry-delay 1 --speed-limit 16384 --speed-time 20 -K " +
+              " --create-dirs --connect-timeout 8 --max-time 1200 --retry 1 --retry-delay 1 --speed-limit 16384 --speed-time 12 -K " +
               shell_quote_single(path_utf8(config_path)) + " >/dev/null 2>&1";
 #endif
+    // On the first attempt with several mirrors, watch the sustained speed.
+    // A volunteer BMCLAPI node can burst for the first few megabytes and then
+    // throttle to a crawl; abort that attempt after four seconds below
+    // 1.2 MiB/s and let the next attempt continue the missing chunks from the
+    // other mirror.  Further attempts are tolerant so genuinely slow links
+    // still finish instead of giving up.
+    std::atomic<bool> attempt_abort{false};
+    std::atomic<bool> external_cancel{false};
     std::atomic<int> exit_status{0};
     std::atomic<bool> finished{false};
     std::atomic<bool> worker_cancelled{false};
     std::thread worker([&]() {
       bool cancelled_flag = false;
-      const int status = run_shell_command_cancellable(command, cancel_flag, &cancelled_flag);
+      const int status = run_shell_command_cancellable(command, &attempt_abort, &cancelled_flag);
       exit_status.store(status, std::memory_order_relaxed);
       worker_cancelled.store(cancelled_flag, std::memory_order_relaxed);
       finished.store(true, std::memory_order_release);
     });
+    const bool strict_speed_watch = attempt == 0 && urls.size() > 1;
+    const auto attempt_started = std::chrono::steady_clock::now();
+    auto last_watch = attempt_started;
+    std::uint64_t last_watch_bytes = 0;
+    int slow_ticks = 0;
+    auto current_progress_bytes = [&]() {
+      std::uint64_t total_done = 0;
+      for (int index = 0; index < part_count; ++index) {
+        std::error_code size_ec;
+        const fs::path part_path = chunk_path_for(index);
+        if (fs::exists(part_path, size_ec)) {
+          const std::uintmax_t part_size = fs::file_size(part_path, size_ec);
+          if (!size_ec) {
+            total_done += static_cast<std::uint64_t>(std::min<std::uintmax_t>(part_size, part_sizes[index]));
+          }
+        }
+      }
+      return total_done;
+    };
     while (!finished.load(std::memory_order_acquire)) {
       if (cancel_flag != nullptr && cancel_flag->load()) {
+        external_cancel.store(true, std::memory_order_relaxed);
+        attempt_abort.store(true, std::memory_order_relaxed);
         while (!finished.load(std::memory_order_acquire)) {
           std::this_thread::sleep_for(std::chrono::milliseconds(20));
         }
@@ -6510,11 +6661,30 @@ bool try_chunked_download_for_url(const BatchTask& task, const std::vector<std::
         break;
       }
       emit_live_progress();
+      if (strict_speed_watch) {
+        const auto now = std::chrono::steady_clock::now();
+        if (now - last_watch >= std::chrono::seconds(1)) {
+          const std::uint64_t done_now = current_progress_bytes();
+          const double seconds = std::chrono::duration<double>(now - last_watch).count();
+          const double speed = seconds > 0.0 ? static_cast<double>(done_now > last_watch_bytes ? done_now - last_watch_bytes : 0) / seconds : 0.0;
+          last_watch = now;
+          last_watch_bytes = done_now;
+          if (now - attempt_started >= std::chrono::seconds(3) && speed < 1.2 * 1024.0 * 1024.0 &&
+              size > done_now + 1024ULL * 1024ULL) {
+            ++slow_ticks;
+            if (slow_ticks >= 4) {
+              attempt_abort.store(true, std::memory_order_relaxed);
+            }
+          } else {
+            slow_ticks = 0;
+          }
+        }
+      }
     }
     worker.join();
     std::error_code remove_ec;
     fs::remove(config_path, remove_ec);
-    if (worker_cancelled.load(std::memory_order_relaxed) || (cancel_flag != nullptr && cancel_flag->load())) {
+    if (external_cancel.load(std::memory_order_relaxed) || (cancel_flag != nullptr && cancel_flag->load())) {
       cleanup_chunks();
       error_message = "download cancelled";
       return false;
@@ -6522,6 +6692,10 @@ bool try_chunked_download_for_url(const BatchTask& task, const std::vector<std::
     emit_live_progress();
     if (missing_chunks().empty()) {
       break;
+    }
+    if (strict_speed_watch && slow_ticks >= 4) {
+      // Mirror 0 throttled: next attempt rotates every missing chunk to the
+      // next candidate (the tolerant retry), keeping already finished parts.
     }
     if (attempt + 1 < max_attempts) {
       std::this_thread::sleep_for(std::chrono::milliseconds(220 + attempt * 180));
@@ -6681,7 +6855,11 @@ bool run_batch_downloads(const std::vector<BatchTask>& tasks, const fs::path& wo
   }
   for (const auto& task : tasks) {
     if (tracked_paths != nullptr) {
-      tracked_paths->push_back(task.target);
+      std::error_code track_ec;
+      const bool target_existed = fs::exists(fs::path(task.target), track_ec);
+      if (!target_existed) {
+        tracked_paths->push_back(task.target);
+      }
       tracked_paths->push_back(task.target + ".part");
     }
     std::error_code parent_ec;
@@ -6811,15 +6989,36 @@ bool run_batch_downloads(const std::vector<BatchTask>& tasks, const fs::path& wo
       }
       const bool resume = attempt == 0;
 #ifdef _WIN32
-      std::string command = "curl -fsSL --retry 3 --retry-delay 1 --connect-timeout 10 --max-time 3600 --speed-limit 512 --speed-time 120" +
+      std::string command = "curl -fsSL --retry 1 --retry-delay 1 --connect-timeout 10 --max-time 3600 --speed-limit 512 --speed-time 120" +
                             std::string(resume ? " -C -" : "") + rate_flag + " -o " + shell_quote_double(path_utf8(part)) + " " +
                             shell_quote_double(url) + " >NUL 2>NUL";
 #else
-      std::string command = "curl -fsSL --retry 3 --retry-delay 1 --connect-timeout 10 --max-time 3600 --speed-limit 512 --speed-time 120" +
+      std::string command = "curl -fsSL --retry 1 --retry-delay 1 --connect-timeout 10 --max-time 3600 --speed-limit 512 --speed-time 120" +
                             std::string(resume ? " -C -" : "") + rate_flag + " -o " + shell_quote_single(path_utf8(part)) + " " +
                             shell_quote_single(url) + " >/dev/null 2>&1";
 #endif
+      std::atomic<bool> watch_stop{false};
+      std::thread part_watcher;
+      if (progress_callback) {
+        part_watcher = std::thread([&, part]() {
+          while (!watch_stop.load(std::memory_order_relaxed)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            if (watch_stop.load(std::memory_order_relaxed)) break;
+            std::uint64_t part_size = 0;
+            std::error_code part_watch_ec;
+            if (fs::is_regular_file(part, part_watch_ec)) {
+              const std::uintmax_t size_now = fs::file_size(part, part_watch_ec);
+              if (!part_watch_ec) part_size = static_cast<std::uint64_t>(size_now);
+            }
+            emit_progress(completed_bytes.load(std::memory_order_relaxed) + part_size, false);
+          }
+        });
+      }
       const int status = run_shell_command_cancellable(command, cancel_flag, &cancelled);
+      if (part_watcher.joinable()) {
+        watch_stop.store(true, std::memory_order_relaxed);
+        part_watcher.join();
+      }
       if (cancelled || (cancel_flag != nullptr && cancel_flag->load())) {
         return false;
       }
@@ -6934,7 +7133,7 @@ bool run_batch_downloads(const std::vector<BatchTask>& tasks, const fs::path& wo
           const RetryItem& retry = retries[cursor];
           const PendingTask& item = small_tasks[retry.small_index];
           if (item.urls.empty()) continue;
-          const std::size_t url_index =
+          std::size_t url_index =
               retry.attempts == 0
                   ? 0
                   : (static_cast<std::size_t>(retry.attempts) + retry.small_index) % item.urls.size();
@@ -6949,18 +7148,18 @@ bool run_batch_downloads(const std::vector<BatchTask>& tasks, const fs::path& wo
           fs::remove(config_path, cfg_ec);
           continue;
         }
-        
-        
+        // Small files are latency-bound: run a large connection pool so the
+        // asset stage can saturate the link instead of crawling near 90%.
         const int batch_parallel = std::min(std::max(parallel_max, 128), 192);
         std::string command;
 #ifdef _WIN32
         command = "curl -fsSL --parallel --parallel-immediate --parallel-max " + std::to_string(batch_parallel) +
-                  " --create-dirs --connect-timeout 6 --max-time 90 --retry 1 --retry-delay 0 --speed-limit 8192 --speed-time 20" +
+                  " --create-dirs --connect-timeout 6 --max-time 900 --retry 0 --speed-limit 8192 --speed-time 20" +
                   rate_flag + " -K " + shell_quote_double(path_utf8(config_path)) + " > " +
                   shell_quote_double(path_utf8(progress_path)) + " 2>NUL";
 #else
         command = "curl -fsSL --parallel --parallel-immediate --parallel-max " + std::to_string(batch_parallel) +
-                  " --create-dirs --connect-timeout 6 --max-time 90 --retry 1 --retry-delay 0 --speed-limit 8192 --speed-time 20" +
+                  " --create-dirs --connect-timeout 6 --max-time 900 --retry 0 --speed-limit 8192 --speed-time 20" +
                   rate_flag + " -K " + shell_quote_single(path_utf8(config_path)) + " > " +
                   shell_quote_single(path_utf8(progress_path)) + " 2>/dev/null";
 #endif
@@ -7001,6 +7200,19 @@ bool run_batch_downloads(const std::vector<BatchTask>& tasks, const fs::path& wo
             }
           }
         };
+        auto scan_batch_part_bytes = [&]() {
+          std::uint64_t sum = 0;
+          for (std::size_t small_index : batch_small_indexes) {
+            std::error_code scan_ec;
+            const fs::path part_path(small_tasks[small_index].task.target + ".part");
+            if (fs::is_regular_file(part_path, scan_ec)) {
+              const std::uintmax_t size_now = fs::file_size(part_path, scan_ec);
+              if (!scan_ec) sum += static_cast<std::uint64_t>(size_now);
+            }
+          }
+          return sum;
+        };
+        auto last_part_scan = std::chrono::steady_clock::now();
         while (!finished.load(std::memory_order_acquire)) {
           if (cancel_flag != nullptr && cancel_flag->load()) {
             while (!finished.load(std::memory_order_acquire)) {
@@ -7016,10 +7228,14 @@ bool run_batch_downloads(const std::vector<BatchTask>& tasks, const fs::path& wo
             error_message = "download cancelled";
             return false;
           }
-          std::this_thread::sleep_for(std::chrono::milliseconds(180));
+          std::this_thread::sleep_for(std::chrono::milliseconds(120));
           if (finished.load(std::memory_order_acquire)) break;
           drain_progress_log();
-          emit_progress(completed_bytes.load() + batch_done_bytes, false);
+          const auto scan_now = std::chrono::steady_clock::now();
+          if (std::chrono::duration<double>(scan_now - last_part_scan).count() >= 0.5) {
+            last_part_scan = scan_now;
+            emit_progress(completed_bytes.load() + scan_batch_part_bytes(), false);
+          }
         }
         worker.join();
         (void)exit_status;
