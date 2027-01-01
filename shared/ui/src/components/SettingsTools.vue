@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import AclIcon from './AclIcon.vue'
 import ManualRepairDialog from './ManualRepairDialog.vue'
+import { pendingSettingsIntent } from '../utils/settingsIntent'
 import { useAclClient, type JavaDiagnosis, type JavaDiagnosisIssue, type JavaRepairResult, type ModScanResult, type WorldBackupsResult } from '../composables/useAclClient'
 
 const client = useAclClient()
@@ -17,6 +18,10 @@ const manualMode = ref<'game' | 'mods'>('game')
 let messageTimer: number | undefined
 
 const selectedJava = computed(() => client.config.value.selectedJavaVersion || client.versions.value.java[0]?.id || '')
+const fixableCount = computed(() => diagnosis.value?.fixableCount ?? 0)
+const canRepairGame = computed(() => !diagnosis.value || fixableCount.value > 0)
+const canRepairManual = computed(() => (manualMode.value === 'mods' ? manualIssues.value.length > 0 : Boolean(diagnosis.value && fixableCount.value > 0)))
+let handledIntentNonce = 0
 const javaLabel = computed(() => {
   const detection = client.javaDetection.value
   if (!detection) return '尚未检测'
@@ -79,15 +84,23 @@ async function detectJava(): Promise<void> {
   }
 }
 
-async function diagnose(): Promise<void> {
-  const id = selectedJava.value
+async function diagnose(versionOverride?: string): Promise<void> {
+  const id = versionOverride || selectedJava.value
   if (!id || busy.value) {
     if (!id) feedback('还没有已安装的 Java 版本', true)
     return
   }
   busy.value = 'diagnose'
   try {
-    diagnosis.value = await client.diagnoseJava(id)
+    if (versionOverride && client.config.value.selectedJavaVersion !== versionOverride
+      && client.versions.value.java.some((item) => item.id === versionOverride)) {
+      try {
+        await client.selectVersion('java', versionOverride)
+      } catch {
+        // The diagnosis still works against the explicit version id.
+      }
+    }
+    diagnosis.value = await client.diagnoseJava(id, undefined, true)
     repairResult.value = null
     feedback(diagnosis.value.summary, !diagnosis.value.healthy)
   } catch (cause) {
@@ -98,25 +111,54 @@ async function diagnose(): Promise<void> {
   }
 }
 
-async function repair(): Promise<void> {
-  const id = selectedJava.value
+async function repair(versionOverride?: string): Promise<void> {
+  const id = versionOverride || selectedJava.value
   if (!id || busy.value) {
     if (!id) feedback('还没有已安装的 Java 版本', true)
     return
   }
+  if (!diagnosis.value) {
+    await diagnose(id)
+    if (!diagnosis.value) return
+  }
+  if (diagnosis.value.fixableCount === 0) {
+    manualMode.value = 'game'
+    manualOpen.value = true
+    feedback('当前问题需要手动修复', true)
+    return
+  }
   busy.value = 'repair'
   try {
-    const result = await client.repairJava(id)
+    const result = await client.repairJava(id, undefined, true)
     repairResult.value = result
     diagnosis.value = result.after
-    const failed = result.failedActions.length > 0
-    feedback(result.summary || (result.healthy ? '检查完成 未发现问题' : '修复已完成'), failed)
+    const failed = result.failedActions.length > 0 || !result.healthy
+    if (result.actions.length === 0 && !result.healthy) {
+      manualMode.value = 'game'
+      manualOpen.value = true
+    }
+    feedback(result.summary || (result.healthy ? '检查完成 未发现问题' : '仍需要手动处理'), failed)
   } catch (cause) {
     feedback(errorText(cause), true)
   } finally {
     busy.value = ''
   }
 }
+
+watch(
+  pendingSettingsIntent,
+  (intent) => {
+    if (!intent || intent.category !== 'tools' || !intent.autoCheck || intent.nonce === handledIntentNonce) {
+      return
+    }
+    handledIntentNonce = intent.nonce
+    const target = intent.versionId || selectedJava.value
+    if (target) {
+      void diagnose(target)
+    }
+  },
+  { immediate: true, flush: 'post' },
+)
 
 async function openManualGame(): Promise<void> {
   if (busy.value) return
@@ -204,9 +246,9 @@ async function backupWorld(world: string): Promise<void> {
   if (busy.value) return
   busy.value = `backup:${world}`
   try {
-    await client.createWorldBackup(world)
+    const created = await client.createWorldBackup(world)
     worldsResult.value = await client.loadWorldBackups()
-    feedback(`已备份存档 ${world}`)
+    feedback(created.created ? `已备份存档 ${world}` : '已按“不保留”设置清理备份，未生成新备份')
   } catch (cause) {
     feedback(errorText(cause), true)
   } finally {
@@ -253,11 +295,11 @@ async function restoreWorld(world: string, backup: string): Promise<void> {
           <span>{{ selectedJava ? `当前版本 ${selectedJava}` : '尚未安装 Java 版本' }}</span>
         </div>
         <div class="tool-actions">
-          <button class="tool-button" type="button" :disabled="Boolean(busy) || !selectedJava" @click="diagnose">
+          <button class="tool-button" type="button" :disabled="Boolean(busy) || !selectedJava" @click="diagnose()">
             {{ busy === 'diagnose' ? '检查中' : '检查' }}
           </button>
-          <button class="tool-button tool-button--primary" type="button" :disabled="Boolean(busy) || !selectedJava" @click="repair">
-            {{ busy === 'repair' ? '修复中' : '自动修复' }}
+          <button class="tool-button tool-button--primary" type="button" :disabled="Boolean(busy) || !selectedJava || !canRepairGame" @click="repair()">
+            {{ busy === 'repair' ? '修复中' : (!canRepairGame ? '需手动处理' : '自动修复') }}
           </button>
           <button class="tool-button" type="button" :disabled="Boolean(busy) || !selectedJava" @click="openManualGame">
             手动修复
@@ -268,7 +310,7 @@ async function restoreWorld(world: string, backup: string): Promise<void> {
         <p><strong>{{ diagnosis.summary }}</strong></p>
         <ul v-if="diagnosis.issues.length > 0">
           <li v-for="issue in diagnosis.issues.slice(0, 4)" :key="issue.code + issue.title">
-            <span>{{ issue.title }}</span>
+            <span>{{ issue.title }}<em v-if="!issue.fixable" class="tool-manual-tag">需手动处理</em></span>
             <small v-if="issue.suggestion">{{ issue.suggestion }}</small>
           </li>
         </ul>
@@ -356,7 +398,8 @@ async function restoreWorld(world: string, backup: string): Promise<void> {
       :issues="manualIssues"
       :version-dir="manualVersionDir"
       :mods-dir="manualModsDir"
-      :can-repair="true"
+      :version-id="selectedJava"
+      :can-repair="canRepairManual"
       :repairing="busy === 'repair' || busy === 'mods-repair'"
       @close="manualOpen = false"
       @repair="repairFromManual"
@@ -365,6 +408,17 @@ async function restoreWorld(world: string, backup: string): Promise<void> {
 </template>
 
 <style scoped>
+.tool-manual-tag {
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--warning, #d68b1b) 16%, transparent);
+  color: var(--warning, #b46a08);
+  font-size: 10.5px;
+  font-style: normal;
+  font-weight: 600;
+}
+
 .tools {
   display: flex;
   flex-direction: column;

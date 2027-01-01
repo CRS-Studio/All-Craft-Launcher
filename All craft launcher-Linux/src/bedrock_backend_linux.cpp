@@ -40,14 +40,14 @@ std::string linux_arch() {
   return "x86_64";
 }
 
-[[maybe_unused]] bool linux_has_vulkan_icd_file(const std::string& path) {
+bool linux_has_vulkan_icd_file(const std::string& path) {
   std::error_code ec;
   if (!std::filesystem::is_regular_file(path, ec)) {
     return false;
   }
-  
-  
-  
+  // A driver file can be present while its loader library is gone (removed
+  // driver packages). Reading the JSON catches that before launching a game
+  // that would stop in DXVK's first call.
   std::ifstream input(path);
   std::stringstream buffer;
   buffer << input.rdbuf();
@@ -71,9 +71,9 @@ std::string linux_arch() {
   std::filesystem::path resolved(library);
   if (resolved.is_relative()) {
     if (library.find('/') == std::string::npos) {
-      
-      
-      
+      // A bare soname such as libGLX_nvidia.so.0 is resolved by the dynamic
+      // linker's search path (typical for the NVIDIA ICD); the JSON being
+      // installed is the useful signal here.
       return true;
     }
     resolved = std::filesystem::path(path).parent_path() / resolved;
@@ -117,9 +117,9 @@ bool linux_has_vulkan() {
       }
     }
   }
-  
-  
-  
+  // Having libvulkan.so.1 alone does not mean a driver is installed: the
+  // loader is pulled in by many packages, and pretending that is a working
+  // Vulkan makes the compatibility layer download and then fail on launch.
   return false;
 #else
   return false;

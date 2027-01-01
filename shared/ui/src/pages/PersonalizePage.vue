@@ -18,7 +18,7 @@ const feedbackError = ref(false)
 
 const themeId = computed(() => client.config.value.theme)
 const activeTheme = computed(() => themes.find((theme) => theme.id === themeId.value) ?? themes[0])
-const backgroundImage = computed(() => client.config.value.backgroundImage)
+const backgroundImage = computed(() => client.customWallpaper.value)
 const iconTheme = computed(() => client.config.value.iconTheme)
 const hasCustomBackground = computed(() => backgroundImage.value.length > 0)
 const animationsEnabled = computed(() => client.config.value.animationsEnabled !== false)
@@ -151,9 +151,23 @@ function handleBackgroundBlurRow(event: MouseEvent): void {
   backgroundBlurHint.value = true
 }
 
+const calmBackgroundHint = ref(false)
+
+function handleCalmBackgroundRow(event: MouseEvent): void {
+  if (!hasCustomBackground.value) {
+    return
+  }
+  event.preventDefault()
+  calmBackgroundHint.value = true
+}
+
 watch(hasCustomBackground, (available) => {
   if (available) {
     backgroundBlurHint.value = false
+    calmBackgroundHint.value = false
+    if (uiEffects.calmBackground) {
+      setUiEffect('calmBackground', false)
+    }
   } else if (uiEffects.customBackgroundBlur) {
     setUiEffect('customBackgroundBlur', false)
   }
@@ -245,7 +259,10 @@ async function onFileChange(event: Event): Promise<void> {
   showFeedback('')
   try {
     const dataUrl = await compressBackground(file)
-    await client.updateConfig({ backgroundImage: dataUrl })
+    await client.saveCustomWallpaper(dataUrl)
+    if (uiEffects.calmBackground) {
+      setUiEffect('calmBackground', false)
+    }
   } catch (cause) {
     showFeedback(errorMessage(cause), true)
   } finally {
@@ -260,7 +277,7 @@ async function removeBackground(): Promise<void> {
   busy.value = 'background'
   showFeedback('')
   try {
-    await client.updateConfig({ backgroundImage: '' })
+    await client.clearCustomWallpaper()
   } catch (cause) {
     showFeedback(errorMessage(cause), true)
   } finally {
@@ -276,7 +293,8 @@ async function resetAppearance(): Promise<void> {
   showFeedback('')
   try {
     await runAppearanceTransition(async () => {
-      await client.updateConfig({ theme: 'white', backgroundImage: '', iconTheme: 'fluent', animationsEnabled: true, transparencyEnabled: true })
+      await client.clearCustomWallpaper()
+      await client.updateConfig({ theme: 'white', iconTheme: 'fluent', animationsEnabled: true, transparencyEnabled: true })
       resetUiEffects()
     })
   } catch (cause) {
@@ -599,12 +617,18 @@ function swatch(theme: AppearanceTheme): Record<string, string> {
               <span class="effect-switch" aria-hidden="true"><i /></span>
             </HoverTip>
           </label>
-          <label class="effect-row">
+          <label class="effect-row" :class="{ 'is-disabled': hasCustomBackground }" @click="handleCalmBackgroundRow">
             <span class="effect-row__copy">
               <strong>简洁背景</strong>
+              <em v-if="calmBackgroundHint && hasCustomBackground" class="effect-row__warn">使用自定义背景时不可用</em>
             </span>
-            <HoverTip text="隐藏背景点阵与光晕，只保留纯色主题背景">
-              <input type="checkbox" :checked="uiEffects.calmBackground" @change="chooseLocalEffect('calmBackground', $event)" />
+            <HoverTip :text="hasCustomBackground ? '已启用自定义背景，简洁背景不可用' : '隐藏背景点阵与光晕，只保留纯色主题背景'">
+              <input
+                type="checkbox"
+                :checked="uiEffects.calmBackground && !hasCustomBackground"
+                :disabled="hasCustomBackground"
+                @change="chooseLocalEffect('calmBackground', $event)"
+              />
               <span class="effect-switch" aria-hidden="true"><i /></span>
             </HoverTip>
           </label>
@@ -2003,7 +2027,7 @@ function swatch(theme: AppearanceTheme): Record<string, string> {
   }
 }
 
-
+/* Custom background preview: shrink the sample window so the chosen wallpaper is clearly visible around it. */
 .appearance-preview__frame.has-wallpaper {
   padding: 8px;
 }

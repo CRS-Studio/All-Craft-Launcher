@@ -73,7 +73,7 @@ const canRetry = computed(() => Boolean(props.error) && !props.waiting)
 .device-mask {
   position: fixed;
   inset: 0;
-  z-index: 175;
+  z-index: 1040;
   display: flex;
   align-items: center;
   justify-content: center;

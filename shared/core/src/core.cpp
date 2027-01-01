@@ -71,6 +71,8 @@
 #include <unknwn.h>
 #include <winioctl.h>
 #include <tlhelp32.h>
+#include <shellapi.h>
+#include <winsvc.h>
 #endif
 
 #ifndef ACL_CORE_VERSION
@@ -97,12 +99,25 @@ struct AclCore {
   std::string root;
   std::string java_dir_override;
   std::string bedrock_dir_override;
+  std::string bedrock_data_dir_override;
   std::string runtime_dir_override;
   std::mutex mutex;
   AclEventSink sink = nullptr;
   void* sink_user_data = nullptr;
   std::atomic<std::uint64_t> sequence{0};
   std::optional<PendingAuthorization> pendingAuthorization;
+  std::string terracottaPort;
+  std::string terracottaPortFile;
+  std::string terracottaInstanceDir;
+  long long terracottaPid = -1;
+  std::string terracottaProfile;
+  std::string terracottaRoom;
+  std::string terracottaRuntimeVersion;
+  long long bedrockTunnelPid = -1;
+  std::string bedrockTunnelRoom;
+  std::string bedrockTunnelRole;
+  std::string bedrockTunnelWorkDir;
+  int bedrockTunnelLocalPort = 0;
   std::string activeJavaVersion;
   std::string activeJavaMcVersion;
   std::string activeJavaLoader;
@@ -120,6 +135,7 @@ std::atomic<bool> g_bedrock_install_busy{false};
 std::atomic<bool> g_bedrock_install_cancel{false};
 std::atomic<bool> g_resource_install_busy{false};
 std::atomic<bool> g_resource_install_cancel{false};
+std::atomic<bool> g_terracotta_install_cancel{false};
 std::atomic<bool> g_download_task_busy{false};
 
 struct GlobalDownloadTaskGuard {
@@ -174,7 +190,9 @@ constexpr int32_t kHashMismatch = 6003;
 constexpr int32_t kCancelledError = 6004;
 constexpr int32_t kRoomNotFound = 8001;
 constexpr int32_t kFriendNotFound = 8002;
+constexpr int32_t kStunFailed = 8003;
 constexpr int32_t kLanScanFailed = 8004;
+constexpr int32_t kMultiplayerStorageFailed = 8005;
 constexpr int32_t kServerNotAvailable = 9001;
 constexpr int32_t kServerPrepareFailed = 9002;
 constexpr int32_t kEulaNotAccepted = 9003;
@@ -188,6 +206,10 @@ constexpr int32_t kServerBackupFailed = 9007;
 constexpr int32_t kPortUnavailable = 9008;
 constexpr int32_t kServerLoaderUnsupported = 9009;
 constexpr int32_t kServerStopFailed = 9010;
+constexpr int32_t kTerracottaNotInstalled = 7001;
+constexpr int32_t kTerracottaInstallFailed = 7002;
+constexpr int32_t kTerracottaStartFailed = 7003;
+constexpr int32_t kTerracottaRequestFailed = 7004;
 constexpr int32_t kFriendNotLoggedIn = 8100;
 constexpr int32_t kFriendAccountNotFound = 8101;
 constexpr int32_t kFriendAuthFailed = 8102;
@@ -199,6 +221,7 @@ constexpr int32_t kFriendGameNotRunning = 8107;
 constexpr int32_t kFriendRoomRequired = 8108;
 constexpr int32_t kFriendStorageFailed = 8109;
 constexpr int32_t kFriendRequestExists = 8110;
+constexpr int32_t kFriendNotFriend = 8111;
 constexpr int32_t kFriendJoinRequestNotFound = 8112;
 constexpr int32_t kCloudUnavailable = 8120;
 constexpr int32_t kCloudRejected = 8121;
@@ -213,6 +236,7 @@ struct AppConfig {
   std::string startupEdition = "last";
   std::string lastEdition = "java";
   std::string skinId = "steve";
+  std::string bedrockSkinId;
   std::string offlineUsername = "Player";
   std::string capeId;
   std::string bedrockCapeId;
@@ -223,6 +247,7 @@ struct AppConfig {
   std::string javaPath;
   std::string javaDir;
   std::string bedrockDir;
+  std::string bedrockDataDir;
   std::string runtimeDir;
   std::string jvmArgs;
   std::string gameArgs;
@@ -241,6 +266,9 @@ struct AppConfig {
   std::string windowMode = "default";
   int windowWidth = 854;
   int windowHeight = 480;
+  std::string bedrockWindowMode = "default";
+  int bedrockWindowWidth = 1280;
+  int bedrockWindowHeight = 720;
   bool verifyBeforeLaunch = false;
   bool showAprilFools = true;
   bool showLegacyVersions = true;
@@ -734,6 +762,43 @@ fs::path bedrock_dir(const AclCore* core) {
   return root_path(core) / ".minecraft-Bedrock";
 }
 
+#ifdef _WIN32
+fs::path windows_env_path(const wchar_t* name) {
+  const wchar_t* value = _wgetenv(name);
+  if (value == nullptr || value[0] == L'\0') {
+    return {};
+  }
+  return fs::path(std::wstring(value));
+}
+#endif
+
+fs::path auto_bedrock_data_dir(const AclCore* core) {
+  // Keep every launcher's Bedrock data inside its own portable folder.
+  return bedrock_dir(core) / "com.mojang";
+}
+
+fs::path bedrock_data_dir(const AclCore* core) {
+  if (!core->bedrock_data_dir_override.empty()) {
+    return path_from_utf8(core->bedrock_data_dir_override);
+  }
+  return auto_bedrock_data_dir(core);
+}
+
+fs::path auto_bedrock_worlds_dir(const AclCore* core) {
+  return auto_bedrock_data_dir(core) / "minecraftWorlds";
+}
+
+fs::path bedrock_worlds_dir(const AclCore* core) {
+  if (!core->bedrock_data_dir_override.empty()) {
+    return path_from_utf8(core->bedrock_data_dir_override) / "minecraftWorlds";
+  }
+  return auto_bedrock_worlds_dir(core);
+}
+
+fs::path bedrock_logs_dir(const AclCore* core) {
+  return bedrock_dir(core) / "logs";
+}
+
 fs::path bedrock_runtime_root(const AclCore* core) {
   if (!core->runtime_dir_override.empty()) {
     return path_from_utf8(core->runtime_dir_override);
@@ -744,6 +809,7 @@ fs::path bedrock_runtime_root(const AclCore* core) {
 void apply_path_overrides(AclCore* core, const AppConfig& config) {
   core->java_dir_override = config.javaDir;
   core->bedrock_dir_override = config.bedrockDir;
+  core->bedrock_data_dir_override = config.bedrockDataDir;
   core->runtime_dir_override = config.runtimeDir;
 }
 
@@ -935,6 +1001,7 @@ nlohmann::json config_to_json(const AppConfig& config) {
       {"startupEdition", config.startupEdition},
       {"lastEdition", config.lastEdition},
       {"skinId", config.skinId},
+      {"bedrockSkinId", config.bedrockSkinId},
       {"offlineUsername", config.offlineUsername},
       {"capeId", config.capeId},
       {"bedrockCapeId", config.bedrockCapeId},
@@ -945,6 +1012,7 @@ nlohmann::json config_to_json(const AppConfig& config) {
       {"javaPath", config.javaPath},
       {"javaDir", config.javaDir},
       {"bedrockDir", config.bedrockDir},
+      {"bedrockDataDir", config.bedrockDataDir},
       {"runtimeDir", config.runtimeDir},
       {"jvmArgs", config.jvmArgs},
       {"gameArgs", config.gameArgs},
@@ -963,6 +1031,9 @@ nlohmann::json config_to_json(const AppConfig& config) {
       {"windowMode", config.windowMode},
       {"windowWidth", config.windowWidth},
       {"windowHeight", config.windowHeight},
+      {"bedrockWindowMode", config.bedrockWindowMode},
+      {"bedrockWindowWidth", config.bedrockWindowWidth},
+      {"bedrockWindowHeight", config.bedrockWindowHeight},
       {"verifyBeforeLaunch", config.verifyBeforeLaunch},
       {"showAprilFools", config.showAprilFools},
       {"showLegacyVersions", config.showLegacyVersions},
@@ -1031,6 +1102,32 @@ AppConfig config_from_json(const nlohmann::json& value) {
           config.skinId = skin_id;
           break;
         }
+      }
+    }
+  }
+  if (value.contains("bedrockSkinId") && value["bedrockSkinId"].is_string()) {
+    const std::string skin_id = value["bedrockSkinId"].get<std::string>();
+    if (skin_id.empty()) {
+      config.bedrockSkinId.clear();
+    } else {
+      bool allowed = false;
+      for (const auto& skin : kSkins) {
+        if (skin.id == skin_id) {
+          allowed = true;
+          break;
+        }
+      }
+      if (!allowed && skin_id.rfind("offline-", 0) == 0) {
+        allowed = true;
+        for (const unsigned char ch : skin_id) {
+          if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-')) {
+            allowed = false;
+            break;
+          }
+        }
+      }
+      if (allowed && skin_id.size() <= 64) {
+        config.bedrockSkinId = skin_id;
       }
     }
   }
@@ -1107,6 +1204,9 @@ AppConfig config_from_json(const nlohmann::json& value) {
   }
   if (value.contains("bedrockDir") && value["bedrockDir"].is_string()) {
     config.bedrockDir = value["bedrockDir"].get<std::string>();
+  }
+  if (value.contains("bedrockDataDir") && value["bedrockDataDir"].is_string()) {
+    config.bedrockDataDir = value["bedrockDataDir"].get<std::string>();
   }
   if (value.contains("runtimeDir") && value["runtimeDir"].is_string()) {
     config.runtimeDir = value["runtimeDir"].get<std::string>();
@@ -1189,6 +1289,24 @@ AppConfig config_from_json(const nlohmann::json& value) {
     const int height = value["windowHeight"].get<int>();
     if (height >= 240 && height <= 4320) {
       config.windowHeight = height;
+    }
+  }
+  if (value.contains("bedrockWindowMode") && value["bedrockWindowMode"].is_string()) {
+    const std::string mode = value["bedrockWindowMode"].get<std::string>();
+    if (mode == "default" || mode == "custom" || mode == "fullscreen") {
+      config.bedrockWindowMode = mode;
+    }
+  }
+  if (value.contains("bedrockWindowWidth") && value["bedrockWindowWidth"].is_number_integer()) {
+    const int width = value["bedrockWindowWidth"].get<int>();
+    if (width >= 320 && width <= 7680) {
+      config.bedrockWindowWidth = width;
+    }
+  }
+  if (value.contains("bedrockWindowHeight") && value["bedrockWindowHeight"].is_number_integer()) {
+    const int height = value["bedrockWindowHeight"].get<int>();
+    if (height >= 240 && height <= 4320) {
+      config.bedrockWindowHeight = height;
     }
   }
   if (value.contains("verifyBeforeLaunch") && value["verifyBeforeLaunch"].is_boolean()) {
@@ -1322,6 +1440,9 @@ AccountData account_from_json_value(const nlohmann::json& value) {
   account.linked = !account.id.empty() && !account.name.empty() && !account.accessToken.empty();
   return account;
 }
+
+void queue_microsoft_account_for_sync(const AclCore* core, const std::string& microsoft_id);
+void sync_microsoft_accounts_after_save(const AclCore* core);
 
 nlohmann::json account_to_json_value(const AccountData& account) {
   nlohmann::json value = {
@@ -1457,7 +1578,72 @@ bool save_account(const AclCore* core, const AccountData& account, std::string& 
       saved.insert(saved.begin(), account);
     }
   }
-  return write_accounts_file(core, account, saved, error_message);
+  if (!write_accounts_file(core, account, saved, error_message)) {
+    return false;
+  }
+  if (account.linked) {
+    queue_microsoft_account_for_sync(core, account.id);
+    sync_microsoft_accounts_after_save(core);
+  }
+  return true;
+}
+
+fs::path linked_microsoft_account_file(const AclCore* core, const std::string& acl_id) {
+  std::string safe_id;
+  for (const char ch : acl_id) {
+    if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-') {
+      safe_id.push_back(ch);
+    }
+  }
+  if (safe_id.empty()) {
+    safe_id = "account";
+  }
+  return acl_dir(core) / "linked-accounts" / (safe_id + ".json");
+}
+
+[[maybe_unused]] bool save_linked_microsoft_account(const AclCore* core, const std::string& acl_id, std::string& error_message) {
+  std::error_code ec;
+  const fs::path source = accounts_file(core);
+  if (!fs::exists(source, ec)) {
+    error_message = "当前没有可关联的微软账号";
+    return false;
+  }
+  const fs::path target = linked_microsoft_account_file(core, acl_id);
+  fs::create_directories(target.parent_path(), ec);
+  if (ec) {
+    error_message = "无法创建关联账号目录";
+    return false;
+  }
+  fs::copy_file(source, target, fs::copy_options::overwrite_existing, ec);
+  if (ec) {
+    error_message = "无法保存微软账号关联";
+    return false;
+  }
+#ifndef _WIN32
+  fs::permissions(target, fs::perms::owner_read | fs::perms::owner_write, fs::perm_options::replace, ec);
+#endif
+  return true;
+}
+
+bool restore_linked_microsoft_account(const AclCore* core, const std::string& acl_id) {
+  std::error_code ec;
+  const fs::path source = linked_microsoft_account_file(core, acl_id);
+  if (!fs::exists(source, ec)) {
+    return false;
+  }
+  fs::copy_file(source, accounts_file(core), fs::copy_options::overwrite_existing, ec);
+  if (ec) {
+    return false;
+  }
+#ifndef _WIN32
+  fs::permissions(accounts_file(core), fs::perms::owner_read | fs::perms::owner_write, fs::perm_options::replace, ec);
+#endif
+  return true;
+}
+
+void remove_linked_microsoft_account(const AclCore* core, const std::string& acl_id) {
+  std::error_code ec;
+  fs::remove(linked_microsoft_account_file(core, acl_id), ec);
 }
 
 std::string normalize_mojang_texture_url(std::string url) {
@@ -1601,8 +1787,16 @@ bool ensure_directories(const AclCore* core, nlohmann::json& dirs, std::string& 
       path = java_dir(core);
     } else if (spec.second.rfind(".minecraft-Java", 0) == 0) {
       path = java_dir(core) / spec.second.substr(std::string(".minecraft-Java").size() + 1);
+    } else if (spec.first == "bedrockData") {
+      path = bedrock_data_dir(core);
+    } else if (spec.first == "bedrockWorlds") {
+      path = bedrock_worlds_dir(core);
+    } else if (spec.first == "bedrockLogs") {
+      path = bedrock_logs_dir(core);
     } else if (spec.second == ".minecraft-Bedrock") {
       path = bedrock_dir(core);
+    } else if (spec.second.rfind(".minecraft-Bedrock/com.mojang/", 0) == 0) {
+      path = bedrock_data_dir(core) / spec.second.substr(std::string(".minecraft-Bedrock/com.mojang/").size());
     } else if (spec.second.rfind(".minecraft-Bedrock", 0) == 0) {
       path = bedrock_dir(core) / spec.second.substr(std::string(".minecraft-Bedrock").size() + 1);
     }
@@ -2044,6 +2238,16 @@ JavaVersionProfile inspect_java_version_profile_at(const AclCore* core, const st
   return profile;
 }
 
+JavaVersionProfile inspect_java_version_profile(const AclCore* core, const std::string& id) {
+  nlohmann::json metadata;
+  if (!read_java_version_metadata_file(java_version_dir_by_id(core, id), metadata)) {
+    JavaVersionProfile profile;
+    profile.mcVersion = id;
+    return profile;
+  }
+  return inspect_java_version_profile_at(core, id, java_version_dir_by_id(core, id), metadata);
+}
+
 std::string version_meta_key(const std::string& edition, const std::string& id) {
   return edition + "::" + id;
 }
@@ -2310,7 +2514,7 @@ std::string registered_bedrock_appx_version(const std::string& family_name, bool
   return version;
 }
 
-[[maybe_unused]] std::string register_bedrock_folder_if_present(const fs::path& dir, const std::string& family_name) {
+std::string register_bedrock_folder_if_present(const fs::path& dir, const std::string& family_name) {
   const std::vector<fs::path> manifests = {
       dir / "AppxManifest.xml",
       dir / "game" / "AppxManifest.xml",
@@ -2555,27 +2759,38 @@ nlohmann::json scan_bedrock_versions(const AclCore* core) {
       }
     }
     bool has_executable = false;
+    bool root_exe = false;
     for (const auto& child : fs::directory_iterator(entry.path(), ec)) {
       if (child.is_regular_file(ec) && child.path().filename() == "Minecraft.Windows.exe") {
-        has_executable = true;
-        recognized = true;
+        root_exe = true;
         break;
       }
     }
     std::error_code extracted_ec;
-    if (fs::is_regular_file(entry.path() / "game" / "AppxManifest.xml", extracted_ec) ||
-        fs::is_regular_file(entry.path() / "AppxManifest.xml", extracted_ec)) {
+    const bool extracted_exe =
+        fs::is_regular_file(entry.path() / "game" / "Minecraft.Windows.exe", extracted_ec) ||
+        fs::is_regular_file(entry.path() / "Minecraft.Windows.exe", extracted_ec);
+    const bool extracted_config =
+        fs::is_regular_file(entry.path() / "game" / "MicrosoftGame.Config", extracted_ec) ||
+        fs::is_regular_file(entry.path() / "MicrosoftGame.Config", extracted_ec);
+    const bool extracted_manifest =
+        fs::is_regular_file(entry.path() / "game" / "AppxManifest.xml", extracted_ec) ||
+        fs::is_regular_file(entry.path() / "AppxManifest.xml", extracted_ec);
+    const bool extracted_gdk_game = extracted_exe && extracted_config;
+    const bool extracted_uwp_game = extracted_exe && extracted_manifest;
+    if (root_exe || extracted_gdk_game || extracted_uwp_game) {
+      has_executable = true;
+      recognized = true;
+    } else if (extracted_manifest && !extracted_config) {
+      // Legacy UWP layouts may only keep AppxManifest.xml at the version root.
       has_executable = true;
       recognized = true;
     }
-    [[maybe_unused]] const bool extracted_gdk_game =
-        fs::is_regular_file(entry.path() / "game" / "Minecraft.Windows.exe", extracted_ec) &&
-        fs::is_regular_file(entry.path() / "game" / "AppxManifest.xml", extracted_ec);
     if (direct_install && !package_name.empty()) {
       if (store_install || text_ends_with_case_insensitive(package_name, ".msixvc")) {
         store_install = true;
 #ifdef _WIN32
-        has_executable = extracted_gdk_game ||
+        has_executable = extracted_gdk_game || extracted_uwp_game ||
                          bedrock_registered_version_matches(registered_bedrock_appx_version(family_name, false), gdk_version);
 #else
         has_executable = false;
@@ -2597,6 +2812,7 @@ nlohmann::json scan_bedrock_versions(const AclCore* core) {
     }
     nlohmann::json item = {
         {"id", id},
+        {"folder", folder},
         {"edition", "bedrock"},
         {"type", type},
         {"releaseTime", release_time},
@@ -2678,14 +2894,28 @@ bool valid_official_manifest_json(const nlohmann::json& manifest) {
     return false;
   }
   for (const auto& item : manifest["versions"]) {
-    if (!item.is_object() || !item.contains("id") || !item["id"].is_string() || item["id"].get<std::string>().empty()) {
+    if (!item.is_object() || !item.contains("id") || !item["id"].is_string() ||
+        !item.contains("url") || !item["url"].is_string() ||
+        !item.contains("sha1") || !item["sha1"].is_string()) {
       return false;
     }
-    if (item.contains("url") && !item["url"].is_string()) {
+    const std::string url = item["url"].get<std::string>();
+    const char* asset_base_override = std::getenv("ACL_ASSET_BASE_URL");
+    const bool local_asset_override =
+        asset_base_override != nullptr && std::string(asset_base_override).rfind("file://", 0) == 0;
+    if (url.rfind("https://piston-meta.mojang.com/", 0) != 0 &&
+        !(local_asset_override && url.rfind("file://", 0) == 0)) {
       return false;
     }
-    if (item.contains("sha1") && !item["sha1"].is_string()) {
+    const std::string sha1 = item["sha1"].get<std::string>();
+    if (sha1.size() != 40) {
       return false;
+    }
+    for (const char ch : sha1) {
+      const bool hex = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F');
+      if (!hex) {
+        return false;
+      }
     }
   }
   return true;
@@ -2711,9 +2941,9 @@ bool fetch_manifest(const AclCore* core, std::string& error_message) {
     error_message = "failed to download java version manifest";
     return false;
   }
-  
-  
-  
+  // Race the available mirrors and keep the first valid manifest. This keeps
+  // first-run version list loading fast even if the default mirror is slow or
+  // unreachable on the current network.
   struct ManifestRaceState {
     std::mutex mutex;
     bool claimed = false;
@@ -2973,6 +3203,33 @@ void sync_windows_system_proxy() {
 }
 #endif
 
+#ifdef _WIN32
+void terminate_windows_process_tree(HANDLE job, HANDLE process_handle, DWORD process_id) {
+  if (job != nullptr) {
+    TerminateJobObject(job, 1);
+  }
+  // If AssignProcessToJobObject failed (for example the launcher itself is
+  // already inside a job), TerminateProcess only kills cmd.exe and leaves the
+  // real java/installer child alive.  taskkill /T walks the whole tree so a
+  // cancelled installer cannot keep writing files or hold the install busy.
+  std::wstring command_line = L"cmd.exe /D /S /C \"taskkill /F /T /PID " + std::to_wstring(process_id) + L" >NUL 2>NUL\"";
+  std::vector<wchar_t> buffer(command_line.begin(), command_line.end());
+  buffer.push_back(L'\0');
+  STARTUPINFOW startup{};
+  startup.cb = sizeof(startup);
+  PROCESS_INFORMATION killer{};
+  if (CreateProcessW(nullptr, buffer.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &startup, &killer)) {
+    WaitForSingleObject(killer.hProcess, 2500);
+    CloseHandle(killer.hThread);
+    CloseHandle(killer.hProcess);
+  }
+  if (process_handle != nullptr) {
+    TerminateProcess(process_handle, 1);
+    WaitForSingleObject(process_handle, 1000);
+  }
+}
+#endif
+
 int run_shell_command_cancellable(const std::string& command, const std::atomic<bool>* cancel_flag, bool* cancelled_out) {
   if (cancelled_out != nullptr) {
     *cancelled_out = false;
@@ -3004,12 +3261,7 @@ int run_shell_command_cancellable(const std::string& command, const std::atomic<
   DWORD wait = WaitForSingleObject(process.hProcess, 80);
   while (wait == WAIT_TIMEOUT) {
     if (cancel_flag != nullptr && cancel_flag->load()) {
-      if (job != nullptr) {
-        TerminateJobObject(job, 1);
-      } else {
-        TerminateProcess(process.hProcess, 1);
-      }
-      WaitForSingleObject(process.hProcess, 1000);
+      terminate_windows_process_tree(job, process.hProcess, process.dwProcessId);
       if (job != nullptr) {
         CloseHandle(job);
       }
@@ -3151,7 +3403,7 @@ struct DownloadMirrorDefinition {
 const std::vector<DownloadMirrorDefinition>& download_mirrors() {
   static const std::vector<DownloadMirrorDefinition> mirrors = {
       {"official", "官方源", DownloadMirrorKind::Official, ""},
-      {"bmclapi", "BMCLAPI", DownloadMirrorKind::BmclapiStyle, "https://bmclapi2.bangbang93.com"},
+      {"bmclapi", "BMCLAPI", DownloadMirrorKind::BmclapiStyle, "https://bmclapi.bangbang93.com"},
   };
   return mirrors;
 }
@@ -3207,6 +3459,14 @@ std::string rewrite_download_url_with_mirror(const std::string& url, const Downl
     return {};
   }
   return url;
+}
+
+std::string bmclapi_alternate_url(const std::string& rewritten_url) {
+  static const std::string primary = "https://bmclapi.bangbang93.com";
+  if (rewritten_url.rfind(primary, 0) == 0) {
+    return "https://bmclapi2.bangbang93.com" + rewritten_url.substr(primary.size());
+  }
+  return {};
 }
 
 bool mirror_supports_full_download(const DownloadMirrorDefinition& mirror) {
@@ -3313,8 +3573,8 @@ DownloadEndpointProbe probe_download_endpoint(const std::string& url, bool range
     } else {
       result.latencyMs = elapsed_ms;
     }
-    
-    
+    // Measure the steady transfer phase instead of total elapsed time so that
+    // curl process startup, DNS and TLS latency do not distort the throughput.
     const double measured_total = total_seconds > 0.0 ? total_seconds : elapsed_seconds;
     double transfer_seconds = measured_total - std::max(0.0, first_byte_seconds);
     if (transfer_seconds < 0.05) {
@@ -3529,6 +3789,8 @@ std::vector<std::string> default_download_source_order(const std::string& mode) 
   return order;
 }
 
+std::string resolve_mirror_direct_url(const std::string& url);
+
 DownloadSourceProbe probe_download_sources(const AclCore* core, const std::string& mode, bool refresh) {
   const auto now = std::chrono::steady_clock::now();
   if (!refresh) {
@@ -3568,15 +3830,37 @@ DownloadSourceProbe probe_download_sources(const AclCore* core, const std::strin
     items[i].latencyMs = -1;
     items[i].speedBytesPerSecond = 0.0;
   }
-  
-  
-  
-  
+  // Benchmark the same way the downloader actually works: four parallel
+  // ranged connections.  A single-connection 1-4 MB sample can rank a mirror
+  // with aggressive per-connection throttling as "fastest" even when its
+  // multi-connection throughput is much lower than another mirror.
   auto measure_mirror = [&](const DownloadMirrorDefinition& mirror) {
-    
-    
-    
-    return probe_download_endpoint_parallel(mirror_speed_probe_url(mirror), 4, 4, 1024ULL * 1024ULL);
+    // One four-connection ranged sample per mirror.  Do not pile extra
+    // fallback probes on an unreachable mirror: on a bad mirror that used to
+    // add up to 15 seconds before any download could start.
+    std::string probe_url = mirror_speed_probe_url(mirror);
+    if (std::string(mirror.id) == "bmclapi") {
+      // BMCLAPI/OpenBMCLAPI rate-limits each redirector request (about ten per
+      // minute).  Resolve the redirect once, then run all ranged samples
+      // against the signed node URL so the benchmark measures real throughput
+      // instead of HTTP 429 responses.
+      const std::string direct = resolve_mirror_direct_url(probe_url);
+      if (!direct.empty()) {
+        probe_url = direct;
+      }
+    }
+    DownloadEndpointProbe probe = probe_download_endpoint_parallel(probe_url, 4, 4, 1024ULL * 1024ULL);
+    if (!probe.ok && std::string(mirror.id) == "bmclapi") {
+      std::string alternate = bmclapi_alternate_url(mirror_speed_probe_url(mirror));
+      const std::string alternate_direct = resolve_mirror_direct_url(alternate);
+      if (!alternate_direct.empty()) {
+        alternate = alternate_direct;
+      }
+      if (!alternate.empty()) {
+        probe = probe_download_endpoint_parallel(alternate, 4, 4, 1024ULL * 1024ULL);
+      }
+    }
+    return probe;
   };
   if (mode == "auto") {
     std::vector<std::thread> probe_workers;
@@ -3605,9 +3889,14 @@ DownloadSourceProbe probe_download_sources(const AclCore* core, const std::strin
         items[i].latencyMs = speed_probe.latencyMs;
         items[i].speedBytesPerSecond = speed_probe.speedBytesPerSecond;
       } else if (mirror_supports_full_download(mirrors[i])) {
-        DownloadEndpointProbe manifest_probe =
-            probe_download_endpoint(rewrite_download_url_with_mirror(kOfficialDownloadManifestUrl, mirrors[i]), true,
-                                    5, false, 1024ULL * 1024ULL);
+        std::string manifest_url = rewrite_download_url_with_mirror(kOfficialDownloadManifestUrl, mirrors[i]);
+        DownloadEndpointProbe manifest_probe = probe_download_endpoint(manifest_url, true, 5, false, 1024ULL * 1024ULL);
+        if (!manifest_probe.ok && std::string(mirrors[i].id) == "bmclapi") {
+          const std::string alternate = bmclapi_alternate_url(manifest_url);
+          if (!alternate.empty()) {
+            manifest_probe = probe_download_endpoint(alternate, true, 5, false, 1024ULL * 1024ULL);
+          }
+        }
         if (manifest_probe.ok) {
           items[i].available = true;
           items[i].latencyMs = manifest_probe.latencyMs;
@@ -3709,8 +3998,11 @@ DownloadSourceProbe probe_download_sources(const AclCore* core, const std::strin
       }
     }
   } else {
-    result.resolved = "official";
-    move_front("official");
+    // When both probes timed out (very common on mobile/hotel networks),
+    // keep the China mirror first and let per-file retries fall back to the
+    // official CDN.  Forcing the official CDN first made downloads crawl.
+    result.resolved = "bmclapi";
+    move_front("bmclapi");
   }
   result.ranking = ranking;
   for (const auto& item : items) {
@@ -3750,9 +4042,9 @@ std::vector<std::string> ordered_download_sources(const AclCore* core, bool allo
       fresh = age < download_probe_ttl_seconds(probe);
     }
     if (!fresh) {
-      
-      
-      
+      // Auto mode must not silently fall back to a fixed order when no fresh
+      // benchmark exists.  Measure the mirrors now so installs and metadata
+      // requests use the mirror that is actually fastest on this network.
       probe = probe_download_sources(core, mode, false);
     }
   }
@@ -3798,6 +4090,12 @@ std::vector<std::string> candidate_download_urls(const std::string& url, const s
     const std::string rewritten = rewrite_download_url(url, source);
     if (valid_url(rewritten) && std::find(urls.begin(), urls.end(), rewritten) == urls.end()) {
       urls.push_back(rewritten);
+    }
+    if (source == "bmclapi") {
+      const std::string alternate = bmclapi_alternate_url(rewritten);
+      if (valid_url(alternate) && std::find(urls.begin(), urls.end(), alternate) == urls.end()) {
+        urls.push_back(alternate);
+      }
     }
   }
   if (urls.empty()) {
@@ -3998,6 +4296,26 @@ bool skin_png_bytes_valid(const std::vector<std::uint8_t>& bytes) {
                                (static_cast<std::uint32_t>(bytes[21]) << 16) |
                                (static_cast<std::uint32_t>(bytes[22]) << 8) | static_cast<std::uint32_t>(bytes[23]);
   return width == 64 && (height == 64 || height == 32);
+}
+
+bool bedrock_skin_png_bytes_valid(const std::vector<std::uint8_t>& bytes) {
+  static const std::uint8_t signature[8] = {0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A};
+  if (bytes.size() < 33 || bytes.size() > 512 * 1024) {
+    return false;
+  }
+  if (!std::equal(std::begin(signature), std::end(signature), bytes.begin())) {
+    return false;
+  }
+  if (bytes[12] != 'I' || bytes[13] != 'H' || bytes[14] != 'D' || bytes[15] != 'R') {
+    return false;
+  }
+  const std::uint32_t width = (static_cast<std::uint32_t>(bytes[16]) << 24) |
+                              (static_cast<std::uint32_t>(bytes[17]) << 16) |
+                              (static_cast<std::uint32_t>(bytes[18]) << 8) | static_cast<std::uint32_t>(bytes[19]);
+  const std::uint32_t height = (static_cast<std::uint32_t>(bytes[20]) << 24) |
+                               (static_cast<std::uint32_t>(bytes[21]) << 16) |
+                               (static_cast<std::uint32_t>(bytes[22]) << 8) | static_cast<std::uint32_t>(bytes[23]);
+  return (width == 64 && (height == 64 || height == 32)) || (width == 128 && height == 128);
 }
 
 void migrate_legacy_skin_storage(const AclCore* core) {
@@ -4450,6 +4768,14 @@ std::optional<nlohmann::json> prepare_java_request(AclCore* core, const nlohmann
       return std::nullopt;
     }
   }
+  bool auto_lan_host = false;
+  if (request.contains("autoLanHost")) {
+    if (!request["autoLanHost"].is_boolean()) {
+      error = failure(kInvalidArgument, "INVALID_ARGUMENT", "autoLanHost must be a boolean");
+      return std::nullopt;
+    }
+    auto_lan_host = request["autoLanHost"].get<bool>();
+  }
   const std::string version = config.selectedJavaVersion;
   nlohmann::json resolved_metadata;
   fs::path metadata_path;
@@ -4571,6 +4897,91 @@ std::optional<nlohmann::json> prepare_java_request(AclCore* core, const nlohmann
       }
       quick_play_singleplayer = quick_play_singleplayer_request;
     }
+  }
+  std::string auto_lan_mod_path;
+  if (auto_lan_host) {
+    bool has_fabric_loader = false;
+    if (metadata.contains("libraries") && metadata["libraries"].is_array()) {
+      for (const auto& library : metadata["libraries"]) {
+        if (library.is_object()) {
+          const std::string lib_name = library.value("name", "");
+          if (lib_name.find("net.fabricmc:fabric-loader") != std::string::npos) {
+            has_fabric_loader = true;
+            break;
+          }
+        }
+      }
+    }
+    const std::string inherits_from = metadata.value("inheritsFrom", "");
+    const std::string metadata_id = metadata.value("id", "");
+    const std::string identity = version + " " + inherits_from + " " + metadata_id;
+    auto contains_target_version = [&](const std::string& token) {
+      std::size_t pos = 0;
+      while ((pos = identity.find(token, pos)) != std::string::npos) {
+        const bool left_ok = pos == 0 || identity[pos - 1] < '0' || identity[pos - 1] > '9';
+        const std::size_t after_pos = pos + token.size();
+        const bool right_ok = after_pos >= identity.size() ||
+                              ((identity[after_pos] < '0' || identity[after_pos] > '9') && identity[after_pos] != '.');
+        if (left_ok && right_ok) {
+          return true;
+        }
+        pos = after_pos;
+      }
+      return false;
+    };
+    struct AutoLanTarget {
+      const char* version;
+      const char* helper;
+      bool needs_fabric_api;
+    };
+    const AutoLanTarget auto_lan_targets[] = {
+        {"26.4.1", "auto-lan-26.4.1.jar", false},
+        {"26.3", "auto-lan-26.3.0.jar", true},
+        {"26.2", "auto-lan-26.2.0.jar", true},
+        {"26.1", "auto-lan-26.1.jar", true},
+        {"1.21.10", "auto-lan-1.21.10.jar", true},
+    };
+    const AutoLanTarget* auto_lan_target = nullptr;
+    if (has_fabric_loader) {
+      for (const auto& candidate : auto_lan_targets) {
+        if (contains_target_version(candidate.version)) {
+          auto_lan_target = &candidate;
+          break;
+        }
+      }
+    }
+    if (auto_lan_target == nullptr) {
+      error = failure(kInvalidArgument, "AUTO_LAN_UNSUPPORTED", "当前版本不支持自动开放局域网");
+      return std::nullopt;
+    }
+    if (auto_lan_target->needs_fabric_api) {
+      bool has_fabric_api = false;
+      std::error_code mods_ec;
+      const fs::path mods_dir = game_dir / "mods";
+      if (fs::is_directory(mods_dir, mods_ec)) {
+        for (const auto& mod_entry : fs::directory_iterator(mods_dir, mods_ec)) {
+          if (mods_ec) break;
+          if (!mod_entry.is_regular_file(mods_ec)) continue;
+          const std::string mod_name = lowercase_ascii(path_utf8(mod_entry.path().filename()));
+          if (mod_name.size() > 4 && mod_name.rfind(".jar") == mod_name.size() - 4 &&
+              (mod_name.find("fabric-api") != std::string::npos || mod_name.find("fabric_api") != std::string::npos)) {
+            has_fabric_api = true;
+            break;
+          }
+        }
+      }
+      if (!has_fabric_api) {
+        error = failure(kInvalidArgument, "AUTO_LAN_UNSUPPORTED", "当前版本自动开放局域网需要先安装 Fabric API");
+        return std::nullopt;
+      }
+    }
+    std::error_code helper_ec;
+    const fs::path helper = acl_dir(core) / "bin" / auto_lan_target->helper;
+    if (!fs::is_regular_file(helper, helper_ec)) {
+      error = failure(kInvalidArgument, "AUTO_LAN_HELPER_MISSING", "自动开放局域网组件缺失，请重新安装启动器");
+      return std::nullopt;
+    }
+    auto_lan_mod_path = path_utf8(helper);
   }
   const fs::path assets_dir = java_dir(core) / "assets";
   const fs::path natives_dir = version_dir / "natives";
@@ -4713,6 +5124,12 @@ std::optional<nlohmann::json> prepare_java_request(AclCore* core, const nlohmann
     if (config.disableLwjglUnsafeAgent) {
       jvm_arguments.push_back("-Dorg.lwjgl.system.unsafeAgent=false");
     }
+    if (!auto_lan_mod_path.empty()) {
+      jvm_arguments.push_back("-Dfabric.addMods=" + auto_lan_mod_path);
+      if (account.linked) {
+        jvm_arguments.push_back("-Dacl.autoLan.keepAuth=true");
+      }
+    }
     for (const auto& argument : jvm_arguments) {
       args.push_back(argument);
     }
@@ -4739,6 +5156,12 @@ std::optional<nlohmann::json> prepare_java_request(AclCore* core, const nlohmann
     }
     if (config.disableLwjglUnsafeAgent) {
       args.push_back("-Dorg.lwjgl.system.unsafeAgent=false");
+    }
+    if (!auto_lan_mod_path.empty()) {
+      args.push_back("-Dfabric.addMods=" + auto_lan_mod_path);
+      if (account.linked) {
+        args.push_back("-Dacl.autoLan.keepAuth=true");
+      }
     }
     args.push_back(main_class);
     args.push_back("--username");
@@ -4824,13 +5247,16 @@ std::optional<nlohmann::json> prepare_java_request(AclCore* core, const nlohmann
       {"verifyBeforeLaunch", config.verifyBeforeLaunch},
       {"processPriority", config.processPriority},
       {"gameLanguage", config.gameLanguage},
+      {"autoLanInjected", !auto_lan_mod_path.empty()},
       {"quickPlaySingleplayer", quick_play_singleplayer},
   };
 }
 
 #ifndef _WIN32
-long long spawn_detached(const std::string& executable, const std::vector<std::string>& args, const std::string& working_directory,
-                         std::string& error_message) {
+long long spawn_detached_with_env(const std::string& executable, const std::vector<std::string>& args,
+                                  const std::string& working_directory,
+                                  const std::vector<std::pair<std::string, std::string>>& env_overrides,
+                                  std::string& error_message) {
   std::vector<std::string> storage = args;
   std::vector<char*> argv;
   argv.push_back(const_cast<char*>(executable.c_str()));
@@ -4859,16 +5285,223 @@ long long spawn_detached(const std::string& executable, const std::vector<std::s
         _exit(126);
       }
     }
+    for (const auto& entry : env_overrides) {
+      if (!entry.first.empty()) {
+        setenv(entry.first.c_str(), entry.second.c_str(), 1);
+      }
+    }
     execvp(executable.c_str(), argv.data());
     _exit(127);
   }
   return static_cast<long long>(pid);
 }
+
+long long spawn_detached(const std::string& executable, const std::vector<std::string>& args, const std::string& working_directory,
+                         std::string& error_message) {
+  return spawn_detached_with_env(executable, args, working_directory, {}, error_message);
+}
 #endif
 
 #ifdef _WIN32
-long long spawn_detached(const std::string& executable, const std::vector<std::string>& args, const std::string& working_directory,
-                         std::string& error_message) {
+bool windows_service_installed(const wchar_t* name) {
+  SC_HANDLE scm = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
+  if (scm == nullptr) {
+    return false;
+  }
+  SC_HANDLE service = OpenServiceW(scm, name, SERVICE_QUERY_STATUS);
+  if (service != nullptr) {
+    CloseServiceHandle(service);
+  }
+  CloseServiceHandle(scm);
+  return service != nullptr;
+}
+
+bool windows_registry_key_exists(HKEY root, const wchar_t* subkey) {
+  HKEY key = nullptr;
+  if (RegOpenKeyExW(root, subkey, 0, KEY_READ, &key) != ERROR_SUCCESS) {
+    return false;
+  }
+  RegCloseKey(key);
+  return true;
+}
+
+bool bedrock_game_input_installed() {
+  static const wchar_t* kKeys[] = {
+      L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{64D0CCB1-329E-D507-0886-47E53D59AE21}",
+      L"SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{64D0CCB1-329E-D507-0886-47E53D59AE21}",
+  };
+  for (const wchar_t* key : kKeys) {
+    if (windows_registry_key_exists(HKEY_LOCAL_MACHINE, key)) {
+      return true;
+    }
+  }
+  wchar_t program_files[MAX_PATH] = {};
+  const DWORD length = GetEnvironmentVariableW(L"ProgramFiles", program_files, MAX_PATH);
+  if (length > 0 && length < MAX_PATH) {
+    const std::wstring dll_path = std::wstring(program_files) + L"\\Microsoft GameInput\\GameInput.dll";
+    if (GetFileAttributesW(dll_path.c_str()) != INVALID_FILE_ATTRIBUTES) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool run_windows_process_wait(const std::wstring& command_line, DWORD timeout_ms, DWORD& exit_code) {
+  std::vector<wchar_t> buffer(command_line.begin(), command_line.end());
+  buffer.push_back(L'\0');
+  STARTUPINFOW startup{};
+  startup.cb = sizeof(startup);
+  PROCESS_INFORMATION process{};
+  if (!CreateProcessW(nullptr, buffer.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process)) {
+    return false;
+  }
+  const DWORD wait = WaitForSingleObject(process.hProcess, timeout_ms);
+  exit_code = 1;
+  if (wait == WAIT_OBJECT_0) {
+    GetExitCodeProcess(process.hProcess, &exit_code);
+  } else if (wait == WAIT_TIMEOUT) {
+    TerminateProcess(process.hProcess, 1);
+  }
+  CloseHandle(process.hThread);
+  CloseHandle(process.hProcess);
+  return wait == WAIT_OBJECT_0;
+}
+
+bool run_elevated_installer_wait(const std::wstring& file, const std::wstring& parameters, DWORD timeout_ms, DWORD& exit_code) {
+  SHELLEXECUTEINFOW info{};
+  info.cbSize = sizeof(info);
+  info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
+  info.lpVerb = L"runas";
+  info.lpFile = file.c_str();
+  info.lpParameters = parameters.empty() ? nullptr : parameters.c_str();
+  info.nShow = SW_HIDE;
+  if (!ShellExecuteExW(&info) || info.hProcess == nullptr) {
+    return false;
+  }
+  const DWORD wait = WaitForSingleObject(info.hProcess, timeout_ms);
+  exit_code = 1;
+  if (wait == WAIT_OBJECT_0) {
+    GetExitCodeProcess(info.hProcess, &exit_code);
+  } else if (wait == WAIT_TIMEOUT) {
+    TerminateProcess(info.hProcess, 1);
+  }
+  CloseHandle(info.hProcess);
+  return wait == WAIT_OBJECT_0;
+}
+
+std::wstring find_bedrock_game_input_msi(const fs::path& version_dir, const fs::path& game_dir) {
+  std::error_code ec;
+  const fs::path candidates[] = {
+      game_dir / "Installers" / "GameInputRedist.msi",
+      version_dir / "game" / "Installers" / "GameInputRedist.msi",
+      version_dir / "Installers" / "GameInputRedist.msi",
+      game_dir / "GameInputRedist.msi",
+  };
+  for (const fs::path& candidate : candidates) {
+    if (fs::is_regular_file(candidate, ec)) {
+      return candidate.wstring();
+    }
+    ec.clear();
+  }
+  const fs::path installers = game_dir / "Installers";
+  if (fs::is_directory(installers, ec)) {
+    for (const auto& entry : fs::directory_iterator(installers, ec)) {
+      if (ec || !entry.is_regular_file(ec)) {
+        continue;
+      }
+      const std::string name = lowercase_ascii(path_utf8(entry.path().filename()));
+      if (name.find("gameinput") != std::string::npos && name.size() >= 4 && name.rfind(".msi") == name.size() - 4) {
+        return entry.path().wstring();
+      }
+    }
+  }
+  return std::wstring();
+}
+
+bool ensure_bedrock_gdk_dependencies(const fs::path& version_dir, const fs::path& game_dir, std::string& error_message) {
+  if (!windows_service_installed(L"GamingServices")) {
+    DWORD winget_exit = 1;
+    const std::wstring winget_command =
+        L"winget install --id 9MWPM2CQNLHN --source msstore --accept-package-agreements --accept-source-agreements --silent --disable-interactivity";
+    run_windows_process_wait(winget_command, 180000, winget_exit);
+    if (!windows_service_installed(L"GamingServices")) {
+      ShellExecuteW(nullptr, L"open", L"ms-windows-store://pdp/?productid=9MWPM2CQNLHN", nullptr, nullptr, SW_SHOWNORMAL);
+      error_message = "缺少 Microsoft Gaming Services，已打开 Microsoft Store 安装页面。安装完成后请返回启动器重试。";
+      return false;
+    }
+  }
+  if (!bedrock_game_input_installed()) {
+    const std::wstring msi_path = find_bedrock_game_input_msi(version_dir, game_dir);
+    if (msi_path.empty()) {
+      error_message = "缺少 Microsoft GameInput 运行库，且版本目录中未找到 GameInputRedist.msi，请重新下载安装该基岩版本。";
+      return false;
+    }
+    DWORD installer_exit = 1;
+    const std::wstring parameters = L"/i " + quote_windows_argument(msi_path) + L" /qn /norestart";
+    const bool ran = run_elevated_installer_wait(L"msiexec.exe", parameters, 120000, installer_exit);
+    const bool accepted_exit = installer_exit == 0 || installer_exit == 1641 || installer_exit == 3010;
+    if (!ran || !accepted_exit || !bedrock_game_input_installed()) {
+      error_message = "Microsoft GameInput 运行库安装失败（错误码 " + std::to_string(installer_exit) +
+                      "），请手动运行版本目录下的 game\\Installers\\GameInputRedist.msi 后重试。";
+      return false;
+    }
+  }
+  return true;
+}
+
+long long spawn_shell_detached(const std::string& executable, const std::vector<std::string>& args,
+                               const std::string& working_directory, std::string& error_message) {
+  std::wstring parameters;
+  for (const auto& arg : args) {
+    if (!parameters.empty()) {
+      parameters += L" ";
+    }
+    parameters += quote_windows_argument(utf8_to_wide(arg));
+  }
+  const std::wstring executable_wide = utf8_to_wide(executable);
+  const std::wstring working_wide = utf8_to_wide(working_directory);
+  SHELLEXECUTEINFOW info{};
+  info.cbSize = sizeof(info);
+  info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
+  info.lpVerb = L"open";
+  info.lpFile = executable_wide.c_str();
+  info.lpParameters = parameters.empty() ? nullptr : parameters.c_str();
+  info.lpDirectory = working_wide.empty() ? nullptr : working_wide.c_str();
+  info.nShow = SW_SHOWNORMAL;
+  if (!ShellExecuteExW(&info) || info.hProcess == nullptr) {
+    error_message = "failed to start Minecraft process";
+    return -1;
+  }
+  const DWORD pid = GetProcessId(info.hProcess);
+  CloseHandle(info.hProcess);
+  return static_cast<long long>(pid);
+}
+
+long long spawn_detached_with_env(const std::string& executable, const std::vector<std::string>& args,
+                                  const std::string& working_directory,
+                                  const std::vector<std::pair<std::string, std::string>>& env_overrides,
+                                  std::string& error_message) {
+  static std::mutex spawn_env_mutex;
+  std::lock_guard<std::mutex> env_guard(spawn_env_mutex);
+  std::vector<std::pair<std::wstring, std::wstring>> previous_env;
+  previous_env.reserve(env_overrides.size());
+  for (const auto& entry : env_overrides) {
+    const std::wstring key = utf8_to_wide(entry.first);
+    const DWORD needed = GetEnvironmentVariableW(key.c_str(), nullptr, 0);
+    std::wstring old_value;
+    bool had_value = false;
+    if (needed > 0) {
+      old_value.resize(needed);
+      const DWORD written = GetEnvironmentVariableW(key.c_str(), old_value.data(), needed);
+      if (written < needed) {
+        old_value.resize(written);
+        had_value = true;
+      }
+    }
+    previous_env.emplace_back(key, had_value ? old_value : std::wstring());
+    if (!had_value) previous_env.back().first = L"\x01" + key;
+    SetEnvironmentVariableW(key.c_str(), utf8_to_wide(entry.second).c_str());
+  }
   std::wstring command_line = quote_windows_argument(utf8_to_wide(executable));
   for (const auto& arg : args) {
     command_line += L" ";
@@ -4887,6 +5520,15 @@ long long spawn_detached(const std::string& executable, const std::vector<std::s
   const BOOL created = CreateProcessW(has_directory ? executable_wide.c_str() : nullptr, command_buffer.data(), nullptr, nullptr, FALSE,
                                       create_flags, nullptr, working_directory.empty() ? nullptr : working_wide.c_str(), &startup,
                                       &process);
+  for (auto& entry : previous_env) {
+    bool had_value = true;
+    std::wstring key = entry.first;
+    if (!key.empty() && key[0] == L'\x01') {
+      had_value = false;
+      key.erase(0, 1);
+    }
+    SetEnvironmentVariableW(key.c_str(), had_value ? entry.second.c_str() : nullptr);
+  }
   if (!created) {
     error_message = "failed to start Java process";
     return -1;
@@ -4894,6 +5536,11 @@ long long spawn_detached(const std::string& executable, const std::vector<std::s
   CloseHandle(process.hThread);
   CloseHandle(process.hProcess);
   return static_cast<long long>(process.dwProcessId);
+}
+
+long long spawn_detached(const std::string& executable, const std::vector<std::string>& args, const std::string& working_directory,
+                         std::string& error_message) {
+  return spawn_detached_with_env(executable, args, working_directory, {}, error_message);
 }
 #endif
 
@@ -4968,18 +5615,6 @@ void apply_process_priority(long long pid, const std::string& priority) {
 #ifdef _WIN32
 using AclSetProcessInformationFn = BOOL(WINAPI*)(HANDLE, int, LPVOID, DWORD);
 
-AclSetProcessInformationFn resolve_set_process_information() {
-  HMODULE kernel = GetModuleHandleW(L"kernel32.dll");
-  if (kernel == nullptr) {
-    return nullptr;
-  }
-  FARPROC procedure = GetProcAddress(kernel, "SetProcessInformation");
-  AclSetProcessInformationFn function = nullptr;
-  static_assert(sizeof(function) == sizeof(procedure));
-  std::memcpy(&function, &procedure, sizeof(function));
-  return function;
-}
-
 struct AclPowerThrottlingState {
   ULONG Version;
   ULONG ControlMask;
@@ -5007,7 +5642,9 @@ void optimize_windows_game_process(long long pid, const std::string& priority, b
     return;
   }
   SetPriorityClass(process, priority_class);
-  const auto set_process_information = resolve_set_process_information();
+  HMODULE kernel = GetModuleHandleW(L"kernel32.dll");
+  const auto set_process_information =
+      kernel == nullptr ? nullptr : reinterpret_cast<AclSetProcessInformationFn>(GetProcAddress(kernel, "SetProcessInformation"));
   if (set_process_information != nullptr) {
     ULONG memory_priority = 5;
     set_process_information(process, 0, &memory_priority, sizeof(memory_priority));
@@ -6267,7 +6904,6 @@ std::string resolve_mirror_direct_url(const std::string& url) {
   return location;
 }
 
-
 bool url_accepts_ranges(const std::string& url) {
   if (url.rfind("http://", 0) != 0 && url.rfind("https://", 0) != 0) {
     return false;
@@ -6801,21 +7437,18 @@ DownloadEndpointProbe probe_download_endpoint_parallel(const std::string& url, i
   command = "curl -fsSL --parallel --parallel-immediate --parallel-max " + std::to_string(safe_parts) +
             " --connect-timeout 3 --max-time " + std::to_string(max_time_seconds) + " -K " + quoted_config + redirect;
   const auto started = std::chrono::steady_clock::now();
-  const int status = run_shell_command(command.c_str());
+  run_shell_command(command.c_str());
   const long long elapsed_ms = static_cast<long long>(
       std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count());
   std::uint64_t total_bytes = 0;
-  bool all_complete = status == 0;
   for (int index = 0; index < safe_parts; ++index) {
     const fs::path part_path = probe_dir / ("part-" + std::to_string(index));
     std::error_code size_ec;
     if (!fs::is_regular_file(part_path, size_ec)) {
-      all_complete = false;
       continue;
     }
     const std::uintmax_t part_size = fs::file_size(part_path, size_ec);
     if (size_ec || part_size == 0) {
-      all_complete = false;
       continue;
     }
     total_bytes += static_cast<std::uint64_t>(part_size);
@@ -6823,7 +7456,11 @@ DownloadEndpointProbe probe_download_endpoint_parallel(const std::string& url, i
   fs::remove(config_path, ec);
   ec.clear();
   fs::remove_all(probe_dir, ec);
-  if (!all_complete || total_bytes == 0) {
+  // Accept partial ranged samples as long as a meaningful amount of data
+  // arrived.  A slow-but-working mirror may not finish a 4 MiB sample inside
+  // the probe timeout; treating it as unavailable used to force China users
+  // back onto the throttled official Mojang CDN.
+  if (total_bytes < 64ULL * 1024ULL) {
     result.latencyMs = elapsed_ms;
     return result;
   }
@@ -7288,87 +7925,13 @@ bool run_loader_library_downloads(const std::vector<BatchTask>& tasks, const fs:
   if (tasks.empty()) {
     return true;
   }
-  std::uint64_t total_bytes = 0;
-  for (const auto& task : tasks) {
-    total_bytes += task.size;
-  }
-  std::uint64_t done_bytes = 0;
-  std::error_code ec;
-  fs::create_directories(work_dir, ec);
-  const auto started = std::chrono::steady_clock::now();
-  double last_speed = 0.0;
-  auto emit = [&]() {
-    if (!progress_callback) return;
-    const double elapsed = std::max(
-        0.05, std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count());
-    last_speed = static_cast<double>(done_bytes) / elapsed;
-    const std::uint64_t shown = total_bytes > 0 ? std::min(done_bytes, total_bytes) : done_bytes;
-    progress_callback(shown, total_bytes, last_speed);
-  };
-  for (const auto& task : tasks) {
-    if (cancel_flag != nullptr && cancel_flag->load()) {
-      error_message = "download cancelled";
-      return false;
-    }
-    if (tracked_paths != nullptr) {
-      tracked_paths->push_back(task.target);
-      tracked_paths->push_back(task.target + ".part");
-    }
-    const fs::path target(task.target);
-    const fs::path part(task.target + ".part");
-    std::vector<std::string> urls;
-    auto add_url = [&](const std::string& value) {
-      if (valid_url(value) && std::find(urls.begin(), urls.end(), value) == urls.end()) {
-        urls.push_back(value);
-      }
-    };
-    add_url(task.url);
-    add_url(task.alt_url);
-    for (const auto& extra : task.extra_urls) {
-      add_url(extra);
-    }
-    bool ok = false;
-    std::string last_url;
-    for (int round = 0; round < 2 && !ok; ++round) {
-      for (const auto& url : urls) {
-        if (cancel_flag != nullptr && cancel_flag->load()) {
-          error_message = "download cancelled";
-          return false;
-        }
-        last_url = url;
-        fs::create_directories(target.parent_path(), ec);
-        ec.clear();
-        fs::remove(target, ec);
-        ec.clear();
-        fs::remove(part, ec);
-        ec.clear();
-        std::string download_error;
-        if (run_curl_download(url, path_utf8(target), download_error, speed_limit_kbps)) {
-          std::uint64_t actual_size = 0;
-          if (finalize_batch_task(task, actual_size)) {
-            done_bytes += task.size > 0 ? task.size : actual_size;
-            ok = true;
-            break;
-          }
-        }
-        fs::remove(task.target, ec);
-        ec.clear();
-        fs::remove(task.target + ".part", ec);
-        ec.clear();
-      }
-    }
-    if (!ok) {
-      if (cancel_flag != nullptr && cancel_flag->load()) {
-        error_message = "download cancelled";
-        return false;
-      }
-      error_message = "failed to download " + path_utf8(target.filename()) + " from " + last_url;
-      return false;
-    }
-    emit();
-  }
-  emit();
-  return true;
+  // Forge / NeoForge installers list hundreds of libraries.  The old loop
+  // fetched them one by one with a single stream, which is why dependency
+  // stages crawled at a few KB/s.  Reuse the same parallel batch engine as
+  // vanilla installs so large libraries are ranged/multi-mirror and small
+  // files are grouped into one curl multi queue.
+  return run_batch_downloads(tasks, work_dir, error_message, 48, progress_callback, speed_limit_kbps, cancel_flag,
+                             tracked_paths);
 }
 
 bool extract_native_jar(const fs::path& jar_path, const fs::path& natives_dir, std::string& error_message) {
@@ -7599,6 +8162,28 @@ bool http_send(const std::string& method, const std::string& url, const std::str
 bool http_post_form(const std::string& url, const std::string& body, HttpResponse& response, std::string& error_message) {
   return http_send("POST", url, body, {"Accept: application/json", "Content-Type: application/x-www-form-urlencoded"}, response,
                    error_message);
+}
+
+bool http_json_request_ex_timeout(const std::string& method, const std::string& url, const nlohmann::json& body,
+                                  const std::string& cookie, const std::string& csrf_token,
+                                  std::vector<std::string>* response_headers, HttpResponse& response,
+                                  std::string& error_message, long connect_timeout, long max_time) {
+  std::vector<std::string> headers = {"Accept: application/json", "Content-Type: application/json"};
+  if (!cookie.empty()) {
+    headers.push_back("Cookie: " + cookie);
+  }
+  if (!csrf_token.empty()) {
+    headers.push_back("X-CSRF-Token: " + csrf_token);
+  }
+  return http_send(method, url, body.is_null() ? std::string() : body.dump(), headers, response, error_message,
+                   connect_timeout, max_time, response_headers);
+}
+
+[[maybe_unused]] bool http_json_request_ex(const std::string& method, const std::string& url, const nlohmann::json& body,
+                          const std::string& cookie, const std::string& csrf_token, std::vector<std::string>* response_headers,
+                          HttpResponse& response, std::string& error_message) {
+  return http_json_request_ex_timeout(method, url, body, cookie, csrf_token, response_headers, response, error_message,
+                                      10, 45);
 }
 
 bool http_json_request(const std::string& method, const std::string& url, const nlohmann::json& body,
@@ -8353,7 +8938,7 @@ bool fetch_loader_list_json(const std::string& url, const fs::path& cache_path, 
 std::vector<std::string> neoforge_versions_for_minecraft(const std::string& minecraft) {
   std::string prefix;
   if (minecraft.rfind("1.", 0) == 0) {
-    
+    // Classic Minecraft 1.x line maps to NeoForge 20.4.x / 21.1.x etc.
     std::vector<std::string> parts;
     std::stringstream stream(minecraft.substr(2));
     std::string part;
@@ -8368,7 +8953,7 @@ std::vector<std::string> neoforge_versions_for_minecraft(const std::string& mine
       prefix = minor + "." + patch + ".";
     }
   } else if (minecraft.find('.') != std::string::npos) {
-    
+    // New Minecraft 26.x versioning keeps the full version as the prefix (26.4.1.x).
     prefix = minecraft + ".";
   }
   return {prefix};
@@ -8427,7 +9012,7 @@ std::string safe_cache_token(const std::string& value) {
   return result;
 }
 
-
+// Returns 1 when the Quilt profile exists, 0 when metadata definitely reports it missing, -1 when unknown.
 int quilt_profile_status(const fs::path& cache_dir, const std::string& minecraft, const std::string& loader_version,
                          bool refresh) {
   const std::string token = safe_cache_token(minecraft) + "-" + safe_cache_token(loader_version);
@@ -8614,8 +9199,8 @@ bool official_loader_versions(AclCore* core, const std::string& loader, const st
       versions.push_back({{"version", version}, {"stable", stable}});
     }
     if (loader == "quilt") {
-      
-      
+      // Quilt's metadata endpoint returns versions in an arbitrary order. Sort newest first and drop
+      // metadata-only releases whose profile is missing, otherwise the UI selected an ancient 0.20 beta.
       std::sort(versions.begin(), versions.end(), [](const nlohmann::json& left, const nlohmann::json& right) {
         const int compared = compare_loader_versions(left.value("version", ""), right.value("version", ""));
         if (compared != 0) {
@@ -8682,8 +9267,8 @@ bool official_loader_versions(AclCore* core, const std::string& loader, const st
       bool downloaded = fetch_loader_metadata_file("https://maven.minecraftforge.net/net/minecraftforge/forge/maven-metadata.xml",
                                                    xml_path, required_token);
       if (!downloaded) {
-        
-        
+        // Snapshot bundled with the launcher gives an instant, complete picker even when the
+        // official Maven is down (it often returns 5xx); BMCLAPI remains as a secondary source.
         const fs::path bundled = acl_dir(core) / "bin" / "forge-metadata.xml";
         const std::string bundled_text = read_text_file_quiet(bundled);
         if (loader_metadata_text_usable(bundled_text, required_token)) {
@@ -8693,7 +9278,7 @@ bool official_loader_versions(AclCore* core, const std::string& loader, const st
         }
       }
       if (!downloaded) {
-        downloaded = fetch_loader_metadata_file("https://bmclapi2.bangbang93.com/maven/net/minecraftforge/forge/maven-metadata.xml",
+        downloaded = fetch_loader_metadata_file("https://bmclapi.bangbang93.com/maven/net/minecraftforge/forge/maven-metadata.xml",
                                                 xml_path, required_token);
       }
       if (!downloaded && loader_metadata_text_usable(stale_cache, required_token)) {
@@ -8738,7 +9323,7 @@ bool official_loader_versions(AclCore* core, const std::string& loader, const st
     }
   } else if (loader == "neoforge") {
     const std::string metadata_url = "https://maven.neoforged.net/releases/net/neoforged/neoforge/maven-metadata.xml";
-    const std::string mirror_metadata_url = "https://bmclapi2.bangbang93.com/maven/net/neoforged/neoforge/maven-metadata.xml";
+    const std::string mirror_metadata_url = "https://bmclapi.bangbang93.com/maven/net/neoforged/neoforge/maven-metadata.xml";
     const fs::path xml_path = cache_dir / ("neoforge-" + minecraft + ".xml");
     const std::vector<std::string> prefixes = neoforge_versions_for_minecraft(minecraft);
     const std::string prefix = prefixes.empty() ? std::string() : prefixes.front();
@@ -8756,8 +9341,8 @@ bool official_loader_versions(AclCore* core, const std::string& loader, const st
       fs::remove(xml_path, ec);
       bool downloaded = fetch_loader_metadata_file(metadata_url, xml_path, required_token);
       if (!downloaded) {
-        
-        
+        // Official Maven is frequently unavailable; use the bundled snapshot first so the
+        // picker opens immediately, then try BMCLAPI for versions newer than the snapshot.
         const fs::path bundled = acl_dir(core) / "bin" / "neoforge-metadata.xml";
         const std::string bundled_text = read_text_file_quiet(bundled);
         if (loader_metadata_text_usable(bundled_text, required_token)) {
@@ -8916,7 +9501,8 @@ bool extract_loader_installer_metadata(const fs::path& installer, const fs::path
   return true;
 }
 
-std::vector<std::string> installer_library_download_urls(const std::string& original_url, const std::string& relative) {
+std::vector<std::string> installer_library_download_urls(const std::string& original_url, const std::string& relative,
+                                                          const std::vector<std::string>& preferred_sources) {
   std::vector<std::string> urls;
   auto add = [&](const std::string& value) {
     if (valid_url(value) && std::find(urls.begin(), urls.end(), value) == urls.end()) {
@@ -8924,11 +9510,23 @@ std::vector<std::string> installer_library_download_urls(const std::string& orig
     }
   };
   if (!original_url.empty()) {
-    add(original_url);
-    add(rewrite_download_url(original_url, "bmclapi"));
+    if (preferred_sources.empty()) {
+      add(original_url);
+      add(rewrite_download_url(original_url, "bmclapi"));
+    } else {
+      for (const auto& source : preferred_sources) {
+        add(rewrite_download_url(original_url, source));
+      }
+      add(original_url);
+      add(rewrite_download_url(original_url, "bmclapi"));
+      add(rewrite_download_url(original_url, "official"));
+    }
   }
   if (relative.rfind("net/fabricmc/", 0) == 0) {
     add("https://maven.fabricmc.net/" + relative);
+  }
+  if (relative.rfind("net/neoforged/", 0) == 0) {
+    add("https://maven.neoforged.net/releases/" + relative);
   }
   if (!original_url.empty()) {
     add("https://libraries.minecraft.net/" + relative);
@@ -8939,7 +9537,8 @@ std::vector<std::string> installer_library_download_urls(const std::string& orig
 
 bool prepare_loader_installer_dependencies(const std::vector<const nlohmann::json*>& library_lists, const fs::path& libraries_dir,
                                            const std::vector<std::string>& reuse_roots_dummy,
-                                           std::vector<BatchTask>& tasks, std::string& error_message) {
+                                           std::vector<BatchTask>& tasks, std::string& error_message,
+                                           const std::vector<std::string>& preferred_sources = {}) {
   (void)reuse_roots_dummy;
   std::set<std::string> seen_targets;
   for (const nlohmann::json* list : library_lists) {
@@ -8997,10 +9596,10 @@ bool prepare_loader_installer_dependencies(const std::vector<const nlohmann::jso
         }
       }
       if (url.empty()) {
-        
+        // Installer-generated artifacts (for example Forge's patched client jar) have no download URL.
         continue;
       }
-      const std::vector<std::string> urls = installer_library_download_urls(url, relative);
+      const std::vector<std::string> urls = installer_library_download_urls(url, relative, preferred_sources);
       if (urls.empty()) {
         error_message = "installer library URL is invalid: " + relative;
         return false;
@@ -9345,11 +9944,13 @@ bool install_java_loader(AclCore* core, const std::string& minecraft_id, const s
             continue;
           }
           std::vector<std::string> loader_library_sources;
-          loader_library_sources.push_back("official");
           for (const auto& source : loader_sources) {
             if (std::find(loader_library_sources.begin(), loader_library_sources.end(), source) == loader_library_sources.end()) {
               loader_library_sources.push_back(source);
             }
+          }
+          if (loader_library_sources.empty()) {
+            loader_library_sources.push_back("official");
           }
           BatchTask loader_task;
           loader_task.target = path_utf8(target);
@@ -9458,6 +10059,7 @@ bool install_java_loader(AclCore* core, const std::string& minecraft_id, const s
     return true;
   }
   if (loader == "forge" || loader == "neoforge") {
+    const std::vector<std::string> loader_sources = ordered_download_sources(core);
     if (loader_version.empty()) {
       nlohmann::json list;
       if (!official_loader_versions(core, loader, minecraft_id, refresh, list, error_message)) {
@@ -9557,7 +10159,7 @@ bool install_java_loader(AclCore* core, const std::string& minecraft_id, const s
       error_message = "base version metadata is invalid";
       return false;
     }
-    
+    // Forge and NeoForge installers refuse to run unless the game directory looks like a Minecraft launcher data folder.
     const fs::path profiles_path = game_dir / "launcher_profiles.json";
     bool profiles_valid = false;
     {
@@ -9605,7 +10207,7 @@ bool install_java_loader(AclCore* core, const std::string& minecraft_id, const s
         library_lists.push_back(&installer_version_json["libraries"]);
       }
       std::vector<BatchTask> dependency_tasks;
-      if (prepare_loader_installer_dependencies(library_lists, game_dir / "libraries", {}, dependency_tasks, prep_error)) {
+      if (prepare_loader_installer_dependencies(library_lists, game_dir / "libraries", {}, dependency_tasks, prep_error, loader_sources)) {
         if (!dependency_tasks.empty()) {
           emit_java_install_progress(core, minecraft_id, "loader", 92.0, 0, 0, 0,
                                      "准备 " + loader_title_name(loader) + " 依赖");
@@ -9627,9 +10229,9 @@ bool install_java_loader(AclCore* core, const std::string& minecraft_id, const s
     if (loader_cancelled()) {
       return fail_loader_cancelled();
     }
-    
-    
-    
+    // Forge/NeoForge installers resolve [net.minecraft:client:<mc>] from the libraries tree.
+    // The launcher stores the vanilla client jar in versions/<mc>/<mc>.jar, so expose it under the
+    // Maven coordinate the installer expects.
     {
       const fs::path client_lib_dir = game_dir / "libraries" / "net" / "minecraft" / "client" / minecraft_id;
       const fs::path client_lib_jar = client_lib_dir / ("client-" + minecraft_id + ".jar");
@@ -9647,8 +10249,8 @@ bool install_java_loader(AclCore* core, const std::string& minecraft_id, const s
     const fs::path log_dir = acl_dir(core) / "logs";
     fs::create_directories(log_dir, base_ec);
     const fs::path installer_log = log_dir / ("installer-" + loader + ".log");
-    
-    
+    // Keep the installer online: if one of its artifacts was not pre-fetched it can still fetch it
+    // itself instead of failing with a misleading "installer failed" error.
     std::string command;
 #ifdef _WIN32
     command = shell_quote_double(runtime.executable) + " -jar " + shell_quote_double(path_utf8(installer_path)) +
@@ -9771,7 +10373,7 @@ bool install_java_loader(AclCore* core, const std::string& minecraft_id, const s
       error_message = loader_title_name(loader) + " 安装器生成的版本元数据无效";
       return false;
     }
-    
+    // Copy the vanilla client jar beside the loader metadata; prepare_java_request does not walk inheritsFrom.
     const fs::path final_jar = final_dir / (final_id + ".jar");
     std::error_code jar_ec;
     fs::remove(final_jar, jar_ec);
@@ -10140,9 +10742,6 @@ std::vector<JavaDetection> discover_java_candidates(const AclCore* core, const A
 }
 
 std::optional<JavaDetection> find_discovered_java(const AclCore* core, const AppConfig& config, int required_major) {
-  if (std::getenv("ACL_JAVA_DISABLE_SYSTEM") != nullptr) {
-    return std::nullopt;
-  }
   const std::vector<JavaDetection> candidates = discover_java_candidates(core, config);
   if (required_major <= 0) {
     if (candidates.empty()) {
@@ -10646,16 +11245,14 @@ ResolvedJavaRuntime resolve_java_runtime_for_version(AclCore* core, const AppCon
     resolved.source = "system";
     return resolved;
   }
-  if (std::getenv("ACL_JAVA_DISABLE_SYSTEM") == nullptr) {
-    const JavaDetection system = detect_java_at_path(default_java_executable());
-    if (system.available && java_major_compatible(system.major, required_major)) {
-      resolved.ok = true;
-      resolved.executable = system.path;
-      resolved.major = system.major;
-      resolved.version = system.version;
-      resolved.source = "system";
-      return resolved;
-    }
+  const JavaDetection system = detect_java_at_path(default_java_executable());
+  if (system.available && java_major_compatible(system.major, required_major)) {
+    resolved.ok = true;
+    resolved.executable = system.path;
+    resolved.major = system.major;
+    resolved.version = system.version;
+    resolved.source = "system";
+    return resolved;
   }
   if (!allow_download) {
     error_code = kJavaNotFound;
@@ -10930,8 +11527,500 @@ using SocketHandle = int;
 constexpr SocketHandle kInvalidSocket = -1;
 #endif
 
+bool ensure_network_ready() {
+#ifdef _WIN32
+  static std::once_flag init_flag;
+  static bool initialized = false;
+  std::call_once(init_flag, []() {
+    WSADATA data{};
+    initialized = WSAStartup(MAKEWORD(2, 2), &data) == 0;
+  });
+  return initialized;
+#else
+  return true;
+#endif
+}
+
+void close_socket_handle(SocketHandle handle) {
+#ifdef _WIN32
+  if (handle != kInvalidSocket) {
+    closesocket(handle);
+  }
+#else
+  if (handle >= 0) {
+    ::close(handle);
+  }
+#endif
+}
+
+std::string socket_error_message(const char* prefix) {
+#ifdef _WIN32
+  return std::string(prefix) + " (WSA " + std::to_string(WSAGetLastError()) + ")";
+#else
+  return std::string(prefix) + "：" + std::strerror(errno);
+#endif
+}
+
+bool has_control_characters(const std::string& value) {
+  for (const unsigned char ch : value) {
+    if (ch < 0x20 || ch == 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
 long long epoch_seconds_now() {
   return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
+std::string local_lan_address() {
+  ensure_network_ready();
+  char hostname[256] = {};
+  if (gethostname(hostname, sizeof(hostname) - 1) != 0) {
+    return "127.0.0.1";
+  }
+  addrinfo hints{};
+  hints.ai_family = AF_INET;
+  hints.ai_socktype = SOCK_DGRAM;
+  addrinfo* result = nullptr;
+  if (getaddrinfo(hostname, nullptr, &hints, &result) != 0 || result == nullptr) {
+    return "127.0.0.1";
+  }
+  std::string fallback = "127.0.0.1";
+  for (addrinfo* current = result; current != nullptr; current = current->ai_next) {
+    if (current->ai_family != AF_INET || current->ai_addr == nullptr) {
+      continue;
+    }
+    const auto* address = reinterpret_cast<const sockaddr_in*>(current->ai_addr);
+    char buffer[INET_ADDRSTRLEN] = {};
+    if (inet_ntop(AF_INET, &address->sin_addr, buffer, sizeof(buffer)) == nullptr) {
+      continue;
+    }
+    const std::string candidate(buffer);
+    if (candidate.rfind("127.", 0) == 0 || candidate == "0.0.0.0") {
+      continue;
+    }
+    fallback = candidate;
+    break;
+  }
+  freeaddrinfo(result);
+  return fallback;
+}
+
+int receive_datagram(SocketHandle handle, int timeout_ms, char* buffer, std::size_t capacity, std::string& from_address, int& from_port) {
+  timeval timeout{};
+  timeout.tv_sec = timeout_ms / 1000;
+  timeout.tv_usec = (timeout_ms % 1000) * 1000;
+  fd_set read_set;
+  FD_ZERO(&read_set);
+  FD_SET(handle, &read_set);
+  const int ready = select(static_cast<int>(handle) + 1, &read_set, nullptr, nullptr, &timeout);
+  if (ready <= 0) {
+    return ready;
+  }
+  sockaddr_in from{};
+#ifdef _WIN32
+  int from_length = sizeof(from);
+#else
+  socklen_t from_length = sizeof(from);
+#endif
+  const int received = recvfrom(handle, buffer, static_cast<int>(capacity - 1), 0, reinterpret_cast<sockaddr*>(&from), &from_length);
+  if (received <= 0) {
+    return -1;
+  }
+  buffer[received] = '\0';
+  char ip_buffer[INET_ADDRSTRLEN] = {};
+  if (inet_ntop(AF_INET, &from.sin_addr, ip_buffer, sizeof(ip_buffer)) == nullptr) {
+    from_address = "0.0.0.0";
+  } else {
+    from_address = ip_buffer;
+  }
+  from_port = static_cast<int>(ntohs(from.sin_port));
+  return received;
+}
+
+bool parse_lan_motd(const std::string& payload, std::string& motd, int& port) {
+  const std::string motd_open = "[MOTD]";
+  const std::string motd_close = "[/MOTD]";
+  const std::string ad_open = "[AD]";
+  const std::string ad_close = "[/AD]";
+  const std::size_t motd_begin = payload.find(motd_open);
+  const std::size_t motd_end = payload.find(motd_close);
+  const std::size_t ad_begin = payload.find(ad_open);
+  const std::size_t ad_end = payload.find(ad_close);
+  if (motd_begin == std::string::npos || motd_end == std::string::npos || ad_begin == std::string::npos ||
+      ad_end == std::string::npos) {
+    return false;
+  }
+  if (motd_end < motd_begin + motd_open.size() || ad_end < ad_begin + ad_open.size() || ad_end <= ad_begin) {
+    return false;
+  }
+  motd = trim_ascii(payload.substr(motd_begin + motd_open.size(), motd_end - motd_begin - motd_open.size()));
+  if (motd.empty()) {
+    motd = "Minecraft 局域网世界";
+  }
+  if (motd.size() > 160) {
+    motd.resize(160);
+  }
+  const std::string port_text = trim_ascii(payload.substr(ad_begin + ad_open.size(), ad_end - ad_begin - ad_open.size()));
+  if (port_text.empty() || port_text.size() > 5) {
+    return false;
+  }
+  for (const char ch : port_text) {
+    if (ch < '0' || ch > '9') {
+      return false;
+    }
+  }
+  port = std::atoi(port_text.c_str());
+  return port >= 1 && port <= 65535;
+}
+
+bool scan_lan_rooms(int port, int timeout_ms, nlohmann::json& rooms, bool& multicast_joined, std::string& error_message) {
+  rooms = nlohmann::json::array();
+  multicast_joined = false;
+  if (!ensure_network_ready()) {
+    error_message = "网络子系统初始化失败";
+    return false;
+  }
+  SocketHandle handle = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+  if (handle == kInvalidSocket) {
+    error_message = socket_error_message("无法创建局域网发现套接字");
+    return false;
+  }
+  int reuse = 1;
+  setsockopt(handle, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&reuse), sizeof(reuse));
+#ifdef SO_REUSEPORT
+  setsockopt(handle, SOL_SOCKET, SO_REUSEPORT, reinterpret_cast<const char*>(&reuse), sizeof(reuse));
+#endif
+  sockaddr_in bind_address{};
+  bind_address.sin_family = AF_INET;
+  bind_address.sin_addr.s_addr = htonl(INADDR_ANY);
+  bind_address.sin_port = htons(static_cast<std::uint16_t>(port));
+  if (bind(handle, reinterpret_cast<sockaddr*>(&bind_address), sizeof(bind_address)) != 0) {
+    error_message = socket_error_message("无法监听局域网发现端口");
+    close_socket_handle(handle);
+    return false;
+  }
+  ip_mreq membership{};
+  membership.imr_multiaddr.s_addr = inet_addr("224.0.2.60");
+  membership.imr_interface.s_addr = htonl(INADDR_ANY);
+  multicast_joined = setsockopt(handle, IPPROTO_IP, IP_ADD_MEMBERSHIP, reinterpret_cast<const char*>(&membership),
+                                sizeof(membership)) == 0;
+  std::set<std::string> seen;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+  while (std::chrono::steady_clock::now() < deadline) {
+    const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
+    if (remaining <= 0) {
+      break;
+    }
+    char buffer[2048] = {};
+    std::string from_address;
+    int from_port = 0;
+    const int received = receive_datagram(handle, static_cast<int>(std::min<long long>(remaining, 250)), buffer, sizeof(buffer),
+                                          from_address, from_port);
+    if (received <= 0) {
+      continue;
+    }
+    std::string motd;
+    int announced_port = 0;
+    if (!parse_lan_motd(std::string(buffer, static_cast<std::size_t>(received)), motd, announced_port)) {
+      continue;
+    }
+    const std::string key = from_address + ":" + std::to_string(announced_port) + "|" + motd;
+    if (!seen.insert(key).second) {
+      continue;
+    }
+    rooms.push_back({
+        {"id", "lan-" + from_address + "-" + std::to_string(announced_port)},
+        {"name", motd},
+        {"motd", motd},
+        {"edition", "java"},
+        {"source", "lan"},
+        {"address", from_address},
+        {"port", announced_port},
+        {"host", from_address},
+        {"visibility", "lan"},
+    });
+    if (rooms.size() >= 32) {
+      break;
+    }
+  }
+  close_socket_handle(handle);
+  std::sort(rooms.begin(), rooms.end(), [](const nlohmann::json& left, const nlohmann::json& right) {
+    const int left_port = left.value("port", 0);
+    const int right_port = right.value("port", 0);
+    if (left_port != right_port) {
+      return left_port < right_port;
+    }
+    return left.value("address", "") < right.value("address", "");
+  });
+  return true;
+}
+
+bool parse_stun_server(const std::string& input, std::string& host, int& port) {
+  const std::string value = trim_ascii(input);
+  if (value.empty() || value.size() > 255) {
+    return false;
+  }
+  host = value;
+  port = 3478;
+  const std::size_t colon = value.rfind(':');
+  if (colon != std::string::npos) {
+    host = value.substr(0, colon);
+    const std::string port_text = value.substr(colon + 1);
+    if (port_text.empty() || port_text.size() > 5) {
+      return false;
+    }
+    for (const char ch : port_text) {
+      if (ch < '0' || ch > '9') {
+        return false;
+      }
+    }
+    port = std::atoi(port_text.c_str());
+    if (port < 1 || port > 65535) {
+      return false;
+    }
+  }
+  if (host.empty() || host.size() > 253) {
+    return false;
+  }
+  for (const unsigned char ch : host) {
+    const bool allowed = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                         ch == '.' || ch == '-';
+    if (!allowed) {
+      return false;
+    }
+  }
+  return true;
+}
+
+std::uint16_t read_u16_be(const unsigned char* data) {
+  return static_cast<std::uint16_t>((static_cast<std::uint16_t>(data[0]) << 8) | static_cast<std::uint16_t>(data[1]));
+}
+
+bool parse_stun_response(const unsigned char* data, std::size_t size, const unsigned char* transaction, int& mapped_port,
+                         std::string& mapped_address) {
+  const std::array<unsigned char, 12> magic = {0x21, 0x12, 0xA4, 0x42, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+  if (size < 20 || read_u16_be(data) != 0x0101 || std::memcmp(data + 4, magic.data(), 4) != 0 ||
+      std::memcmp(data + 8, transaction, 12) != 0) {
+    return false;
+  }
+  const std::size_t message_length = read_u16_be(data + 2);
+  if (message_length + 20 > size) {
+    return false;
+  }
+  std::size_t offset = 20;
+  while (offset + 4 <= 20 + message_length) {
+    const std::uint16_t attribute_type = read_u16_be(data + offset);
+    const std::uint16_t attribute_length = read_u16_be(data + offset + 2);
+    const std::size_t value_offset = offset + 4;
+    if (value_offset + attribute_length > 20 + message_length) {
+      break;
+    }
+    if (attribute_type == 0x0020 && attribute_length >= 8 && data[value_offset + 1] == 0x01) {
+      mapped_port = static_cast<int>(read_u16_be(data + value_offset + 2) ^ 0x2112u);
+      std::array<unsigned char, 4> address = {
+          static_cast<unsigned char>(data[value_offset + 4] ^ 0x21u),
+          static_cast<unsigned char>(data[value_offset + 5] ^ 0x12u),
+          static_cast<unsigned char>(data[value_offset + 6] ^ 0xA4u),
+          static_cast<unsigned char>(data[value_offset + 7] ^ 0x42u),
+      };
+      char buffer[INET_ADDRSTRLEN] = {};
+      if (inet_ntop(AF_INET, address.data(), buffer, sizeof(buffer)) != nullptr) {
+        mapped_address = buffer;
+        return mapped_port >= 1 && mapped_port <= 65535;
+      }
+    }
+    if (attribute_type == 0x0001 && attribute_length >= 8 && data[value_offset + 1] == 0x01) {
+      mapped_port = static_cast<int>(read_u16_be(data + value_offset + 2));
+      char buffer[INET_ADDRSTRLEN] = {};
+      if (inet_ntop(AF_INET, data + value_offset + 4, buffer, sizeof(buffer)) != nullptr) {
+        mapped_address = buffer;
+        return mapped_port >= 1 && mapped_port <= 65535;
+      }
+    }
+    offset = value_offset + ((attribute_length + 3u) & ~3u);
+  }
+  return false;
+}
+
+bool probe_stun_endpoint(const std::string& server, int timeout_ms, nlohmann::json& result, std::string& error_message) {
+  std::string host;
+  int port = 3478;
+  if (!parse_stun_server(server, host, port)) {
+    error_message = "STUN 服务器地址格式应为 主机:端口";
+    return false;
+  }
+  if (!ensure_network_ready()) {
+    error_message = "网络子系统初始化失败";
+    return false;
+  }
+  addrinfo hints{};
+  hints.ai_family = AF_INET;
+  hints.ai_socktype = SOCK_DGRAM;
+  hints.ai_protocol = IPPROTO_UDP;
+  addrinfo* addresses = nullptr;
+  const std::string port_text = std::to_string(port);
+  if (getaddrinfo(host.c_str(), port_text.c_str(), &hints, &addresses) != 0 || addresses == nullptr) {
+    error_message = "无法解析 STUN 服务器地址：" + host;
+    return false;
+  }
+  SocketHandle handle = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+  if (handle == kInvalidSocket) {
+    freeaddrinfo(addresses);
+    error_message = socket_error_message("无法创建 STUN 套接字");
+    return false;
+  }
+  bool connected = false;
+  for (addrinfo* current = addresses; current != nullptr; current = current->ai_next) {
+    if (connect(handle, current->ai_addr, static_cast<int>(current->ai_addrlen)) == 0) {
+      connected = true;
+      break;
+    }
+  }
+  freeaddrinfo(addresses);
+  if (!connected) {
+    close_socket_handle(handle);
+    error_message = "无法连接 STUN 服务器：" + host;
+    return false;
+  }
+  std::array<unsigned char, 12> transaction{};
+  std::random_device device;
+  for (auto& byte : transaction) {
+    byte = static_cast<unsigned char>(device() & 0xffu);
+  }
+  std::array<unsigned char, 20> request = {0x00, 0x01, 0x00, 0x00, 0x21, 0x12, 0xA4, 0x42};
+  std::memcpy(request.data() + 8, transaction.data(), transaction.size());
+  const auto started = std::chrono::steady_clock::now();
+  if (send(handle, reinterpret_cast<const char*>(request.data()), static_cast<int>(request.size()), 0) < 0) {
+    close_socket_handle(handle);
+    error_message = socket_error_message("STUN 请求发送失败");
+    return false;
+  }
+  timeval timeout{};
+  timeout.tv_sec = timeout_ms / 1000;
+  timeout.tv_usec = (timeout_ms % 1000) * 1000;
+  fd_set read_set;
+  FD_ZERO(&read_set);
+  FD_SET(handle, &read_set);
+  const int ready = select(static_cast<int>(handle) + 1, &read_set, nullptr, nullptr, &timeout);
+  if (ready <= 0) {
+    close_socket_handle(handle);
+    error_message = ready == 0 ? "STUN 探测超时，服务器未返回映射地址" : socket_error_message("STUN 等待响应失败");
+    return false;
+  }
+  unsigned char response[1024] = {};
+  const int received = recv(handle, reinterpret_cast<char*>(response), static_cast<int>(sizeof(response)), 0);
+  const long long latency_ms =
+      std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
+  std::string local_address = "0.0.0.0";
+  int local_port = 0;
+  sockaddr_in local{};
+#ifdef _WIN32
+  int local_length = sizeof(local);
+#else
+  socklen_t local_length = sizeof(local);
+#endif
+  if (getsockname(handle, reinterpret_cast<sockaddr*>(&local), &local_length) == 0) {
+    char buffer[INET_ADDRSTRLEN] = {};
+    if (inet_ntop(AF_INET, &local.sin_addr, buffer, sizeof(buffer)) != nullptr) {
+      local_address = buffer;
+    }
+    local_port = static_cast<int>(ntohs(local.sin_port));
+  }
+  close_socket_handle(handle);
+  int mapped_port = 0;
+  std::string mapped_address;
+  if (received <= 0 || !parse_stun_response(response, static_cast<std::size_t>(received), transaction.data(), mapped_port,
+                                            mapped_address)) {
+    error_message = "STUN 响应无效或缺少映射地址";
+    return false;
+  }
+  result = {
+      {"server", server},
+      {"mappedAddress", mapped_address},
+      {"mappedPort", mapped_port},
+      {"localAddress", local_address},
+      {"localPort", local_port},
+      {"latencyMs", latency_ms},
+  };
+  return true;
+}
+
+fs::path multiplayer_state_path(const AclCore* core) {
+  return acl_dir(core) / "multiplayer.json";
+}
+
+nlohmann::json default_multiplayer_state() {
+  return {{"rooms", nlohmann::json::array()}, {"friends", nlohmann::json::array()}};
+}
+
+bool load_multiplayer_state(const AclCore* core, nlohmann::json& state, std::string& error_message) {
+  state = default_multiplayer_state();
+  const fs::path file = multiplayer_state_path(core);
+  std::error_code ec;
+  if (!fs::exists(file, ec)) {
+    return true;
+  }
+  std::ifstream input(file, std::ios::binary);
+  nlohmann::json parsed = nlohmann::json::parse(input, nullptr, false);
+  if (parsed.is_discarded() || !parsed.is_object()) {
+    error_message = "联机缓存文件格式损坏";
+    return false;
+  }
+  if (parsed.contains("rooms") && parsed["rooms"].is_array()) {
+    state["rooms"] = parsed["rooms"];
+  }
+  if (parsed.contains("friends") && parsed["friends"].is_array()) {
+    state["friends"] = parsed["friends"];
+  }
+  return true;
+}
+
+bool save_multiplayer_state(const AclCore* core, const nlohmann::json& state, std::string& error_message) {
+  std::error_code ec;
+  fs::create_directories(acl_dir(core), ec);
+  if (ec) {
+    error_message = "无法创建 ACL 配置目录";
+    return false;
+  }
+  std::ofstream output(multiplayer_state_path(core), std::ios::binary | std::ios::trunc);
+  if (!output.is_open()) {
+    error_message = "无法写入联机缓存文件";
+    return false;
+  }
+  output << state.dump(2);
+  if (!output.good()) {
+    error_message = "联机缓存文件写入失败";
+    return false;
+  }
+  return true;
+}
+
+nlohmann::json multiplayer_capabilities_json() {
+  return {
+      {"lanDiscovery",
+       {{"available", true},
+        {"label", "局域网发现"},
+        {"detail", ""}}},
+      {"stun",
+       {{"available", true},
+        {"label", "STUN 公网映射"},
+        {"detail", ""}}},
+      {"ceramic",
+       {{"available", true},
+        {"label", "陶瓦房间协议"},
+        {"detail", ""}}},
+      {"turnRelay",
+       {{"available", false},
+        {"label", "TURN 中继"},
+        {"detail", ""}}},
+      {"protocolBridge",
+       {{"available", false},
+        {"label", "Java 与基岩协议桥"},
+        {"detail", ""}}},
+  };
 }
 
 bool is_april_fools_version(const std::string& id) {
@@ -11059,6 +12148,320 @@ bool fetch_launcher_feed_from_dir(const fs::path& cache_dir, const std::string& 
 bool fetch_launcher_feed(const AclCore* core, const std::string& name, bool refresh, nlohmann::json& output,
                          std::string& error_message) {
   return fetch_launcher_feed_from_dir(acl_dir(core) / "cache", name, refresh, output, error_message);
+}
+
+bool valid_text_field(const std::string& value, std::size_t max_bytes) {
+  return value.size() <= max_bytes && !has_control_characters(value);
+}
+
+bool valid_visibility(const std::string& value) {
+  return value == "public" || value == "friends" || value == "invite";
+}
+
+bool valid_room_id(const std::string& value) {
+  if (value.empty() || value.size() > 64) {
+    return false;
+  }
+  for (const unsigned char ch : value) {
+    const bool allowed = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '-' ||
+                         ch == '_';
+    if (!allowed) {
+      return false;
+    }
+  }
+  return true;
+}
+
+std::string next_local_id(const std::string& prefix) {
+  static std::atomic<std::uint64_t> counter{0};
+  const auto millis = static_cast<unsigned long long>(
+      std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
+  std::random_device device;
+  std::ostringstream stream;
+  stream << prefix << "-" << std::hex << millis << "-" << (device() & 0xFFFFu) << "-" << counter.fetch_add(1) << std::dec;
+  return stream.str();
+}
+
+bool valid_server_version_id(const std::string& value) {
+  if (value.empty() || value.size() > 128 || value == "." || value == "..") {
+    return false;
+  }
+  for (const unsigned char ch : value) {
+    const bool allowed = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '.' ||
+                         ch == '_' || ch == '-' || ch == '+' || ch == ' ';
+    if (!allowed) {
+      return false;
+    }
+  }
+  return true;
+}
+
+fs::path server_directory(const AclCore* core, const std::string& id) {
+  const fs::path canonical = java_dir(core) / "servers" / id;
+  const fs::path legacy = java_dir(core) / "server" / id;
+  std::error_code ec;
+  if (!fs::exists(canonical, ec) && fs::exists(legacy, ec)) {
+    fs::create_directories(canonical.parent_path(), ec);
+    ec.clear();
+    fs::rename(legacy, canonical, ec);
+    if (ec) {
+      ec.clear();
+      return legacy;
+    }
+  }
+  return canonical;
+}
+
+bool read_version_metadata(const AclCore* core, const std::string& id, nlohmann::json& metadata) {
+  if (!valid_server_version_id(id)) {
+    return false;
+  }
+  const fs::path file = java_dir(core) / "versions" / id / (id + ".json");
+  std::error_code ec;
+  if (!fs::is_regular_file(file, ec)) {
+    const fs::path server_meta = server_directory(core, id) / "server-core.json";
+    if (fs::is_regular_file(server_meta, ec)) {
+      std::ifstream server_input(server_meta, std::ios::binary);
+      nlohmann::json parsed_server = nlohmann::json::parse(server_input, nullptr, false);
+      if (!parsed_server.is_discarded() && parsed_server.is_object()) {
+        metadata = std::move(parsed_server);
+        return true;
+      }
+    }
+    return false;
+  }
+  std::ifstream input(file, std::ios::binary);
+  if (!input) {
+    return false;
+  }
+  nlohmann::json parsed = nlohmann::json::parse(input, nullptr, false);
+  if (parsed.is_discarded() || !parsed.is_object()) {
+    return false;
+  }
+  metadata = std::move(parsed);
+  return true;
+}
+
+std::map<std::string, std::string> default_server_properties() {
+  return {
+      {"allow-nether", "true"},
+      {"difficulty", "easy"},
+      {"gamemode", "survival"},
+      {"level-name", "world"},
+      {"max-players", "20"},
+      {"motd", "A Minecraft Server"},
+      {"online-mode", "true"},
+      {"pvp", "true"},
+      {"server-port", "25565"},
+      {"simulation-distance", "10"},
+      {"view-distance", "10"},
+      {"white-list", "false"},
+  };
+}
+
+std::map<std::string, std::string> read_server_properties(const fs::path& path) {
+  std::map<std::string, std::string> properties;
+  std::ifstream input(path, std::ios::binary);
+  if (!input) {
+    return properties;
+  }
+  std::string line;
+  while (std::getline(input, line)) {
+    if (!line.empty() && line.back() == '\r') {
+      line.pop_back();
+    }
+    const std::string trimmed = trim_ascii(line);
+    if (trimmed.empty() || trimmed[0] == '#' || trimmed[0] == '!') {
+      continue;
+    }
+    const std::size_t separator = trimmed.find('=');
+    if (separator == std::string::npos) {
+      continue;
+    }
+    const std::string key = trim_ascii(trimmed.substr(0, separator));
+    if (!key.empty()) {
+      properties[key] = trim_ascii(trimmed.substr(separator + 1));
+    }
+  }
+  return properties;
+}
+
+bool write_server_properties(const fs::path& path, const std::map<std::string, std::string>& properties,
+                             std::string& error_message) {
+  std::error_code ec;
+  fs::create_directories(path.parent_path(), ec);
+  if (ec) {
+    error_message = "无法创建服务端目录";
+    return false;
+  }
+  const fs::path temp = path_utf8(path) + ".tmp";
+  {
+    std::ofstream output(temp, std::ios::binary | std::ios::trunc);
+    if (!output) {
+      error_message = "无法写入服务端配置";
+      return false;
+    }
+    output << "#Minecraft server properties\n";
+    for (const auto& entry : properties) {
+      output << entry.first << "=" << entry.second << "\n";
+    }
+    if (!output.good()) {
+      output.close();
+      fs::remove(temp, ec);
+      error_message = "服务端配置写入失败";
+      return false;
+    }
+  }
+  fs::remove(path, ec);
+  ec.clear();
+  fs::rename(temp, path, ec);
+  if (ec) {
+    fs::remove(temp, ec);
+    error_message = "无法保存服务端配置";
+    return false;
+  }
+  return true;
+}
+
+bool write_server_eula(const fs::path& directory, std::string& error_message) {
+  std::error_code ec;
+  fs::create_directories(directory, ec);
+  if (ec) {
+    error_message = "无法创建服务端目录";
+    return false;
+  }
+  const fs::path path = directory / "eula.txt";
+  const fs::path temp = path_utf8(path) + ".tmp";
+  {
+    std::ofstream output(temp, std::ios::binary | std::ios::trunc);
+    output << "#By changing the setting below to TRUE you are indicating your agreement to our EULA (https://aka.ms/MinecraftEULA).\n"
+           << "eula=true\n";
+    if (!output.good()) {
+      error_message = "无法写入 EULA 确认文件";
+      return false;
+    }
+  }
+  fs::remove(path, ec);
+  ec.clear();
+  fs::rename(temp, path, ec);
+  if (ec) {
+    fs::remove(temp, ec);
+    error_message = "无法保存 EULA 确认文件";
+    return false;
+  }
+  return true;
+}
+
+bool server_eula_accepted(const fs::path& directory) {
+  std::ifstream input(directory / "eula.txt", std::ios::binary);
+  if (!input) {
+    return false;
+  }
+  std::string line;
+  while (std::getline(input, line)) {
+    const std::string trimmed = to_lower_ascii(trim_ascii(line));
+    if (trimmed == "eula=true") {
+      return true;
+    }
+  }
+  return false;
+}
+
+int property_as_int(const std::map<std::string, std::string>& properties, const std::string& key, int fallback) {
+  const auto found = properties.find(key);
+  if (found == properties.end() || found->second.empty()) {
+    return fallback;
+  }
+  char* end = nullptr;
+  const long value = std::strtol(found->second.c_str(), &end, 10);
+  if (end == found->second.c_str() || *end != '\0' || value < -2147483647L || value > 2147483647L) {
+    return fallback;
+  }
+  return static_cast<int>(value);
+}
+
+nlohmann::json server_properties_json(const std::map<std::string, std::string>& properties) {
+  auto text = [&properties](const char* key, const char* fallback) {
+    const auto found = properties.find(key);
+    return found == properties.end() ? std::string(fallback) : found->second;
+  };
+  auto flag = [&properties](const char* key, bool fallback) {
+    const auto found = properties.find(key);
+    if (found == properties.end()) {
+      return fallback;
+    }
+    const std::string value = to_lower_ascii(trim_ascii(found->second));
+    if (value == "true" || value == "1") {
+      return true;
+    }
+    if (value == "false" || value == "0") {
+      return false;
+    }
+    return fallback;
+  };
+  return {
+      {"motd", text("motd", "A Minecraft Server")},
+      {"port", property_as_int(properties, "server-port", 25565)},
+      {"maxPlayers", property_as_int(properties, "max-players", 20)},
+      {"viewDistance", property_as_int(properties, "view-distance", 10)},
+      {"simulationDistance", property_as_int(properties, "simulation-distance", 10)},
+      {"difficulty", text("difficulty", "easy")},
+      {"gamemode", text("gamemode", "survival")},
+      {"onlineMode", flag("online-mode", true)},
+      {"pvp", flag("pvp", true)},
+      {"allowNether", flag("allow-nether", true)},
+      {"whiteList", flag("white-list", false)},
+      {"levelName", text("level-name", "world")},
+  };
+}
+
+fs::path server_state_path(const fs::path& directory) {
+  return directory / "server-state.json";
+}
+
+bool write_server_state(const fs::path& directory, long long pid, int port, long long started_at, std::string& error_message) {
+  std::error_code ec;
+  fs::create_directories(directory, ec);
+  if (ec) {
+    error_message = "无法创建服务端状态目录";
+    return false;
+  }
+  const fs::path path = server_state_path(directory);
+  const fs::path temp = path_utf8(path) + ".tmp";
+  {
+    std::ofstream output(temp, std::ios::binary | std::ios::trunc);
+    output << nlohmann::json{{"pid", pid}, {"port", port}, {"startedAt", started_at}}.dump(2);
+    if (!output.good()) {
+      error_message = "无法写入服务端状态";
+      return false;
+    }
+  }
+  fs::remove(path, ec);
+  ec.clear();
+  fs::rename(temp, path, ec);
+  if (ec) {
+    fs::remove(temp, ec);
+    error_message = "无法保存服务端状态";
+    return false;
+  }
+  return true;
+}
+
+bool read_server_state(const fs::path& directory, long long& pid, int& port) {
+  pid = 0;
+  port = 0;
+  std::ifstream input(server_state_path(directory), std::ios::binary);
+  if (!input) {
+    return false;
+  }
+  nlohmann::json parsed = nlohmann::json::parse(input, nullptr, false);
+  if (parsed.is_discarded() || !parsed.is_object() || !parsed.contains("pid") || !parsed["pid"].is_number_integer() ||
+      !parsed.contains("port") || !parsed["port"].is_number_integer()) {
+    return false;
+  }
+  pid = parsed["pid"].get<long long>();
+  port = parsed["port"].get<int>();
+  return pid > 0 && port > 0 && port < 65536;
 }
 
 std::mutex g_game_watch_mutex;
@@ -11216,6 +12619,255 @@ bool stop_process_tree(long long pid) {
 #endif
 }
 
+bool is_port_free(int port) {
+  if (port < 1 || port > 65535) {
+    return false;
+  }
+  ensure_network_ready();
+  const SocketHandle handle = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+  if (handle == kInvalidSocket) {
+    return false;
+  }
+  sockaddr_in address{};
+  address.sin_family = AF_INET;
+  address.sin_addr.s_addr = htonl(INADDR_ANY);
+  address.sin_port = htons(static_cast<std::uint16_t>(port));
+  const int bound = bind(handle, reinterpret_cast<sockaddr*>(&address), sizeof(address));
+  close_socket_handle(handle);
+  return bound == 0;
+}
+
+int find_free_server_port(int start) {
+  const int first = std::max(1024, std::min(65535, start));
+  for (int port = first; port <= 65535; ++port) {
+    if (is_port_free(port)) {
+      return port;
+    }
+  }
+  for (int port = 1024; port < first; ++port) {
+    if (is_port_free(port)) {
+      return port;
+    }
+  }
+  return 0;
+}
+
+
+bool is_valid_utf8_bytes(const std::string& text) {
+  const auto* data = reinterpret_cast<const unsigned char*>(text.data());
+  const std::size_t size = text.size();
+  std::size_t index = 0;
+  while (index < size) {
+    const unsigned char lead = data[index];
+    if (lead < 0x80) {
+      ++index;
+      continue;
+    }
+    std::size_t length = 0;
+    uint32_t codepoint = 0;
+    if ((lead & 0xE0) == 0xC0) {
+      length = 2;
+      codepoint = lead & 0x1F;
+    } else if ((lead & 0xF0) == 0xE0) {
+      length = 3;
+      codepoint = lead & 0x0F;
+    } else if ((lead & 0xF8) == 0xF0) {
+      length = 4;
+      codepoint = lead & 0x07;
+    } else {
+      return false;
+    }
+    if (index + length > size) {
+      return false;
+    }
+    for (std::size_t offset = 1; offset < length; ++offset) {
+      const unsigned char next = data[index + offset];
+      if ((next & 0xC0) != 0x80) {
+        return false;
+      }
+      codepoint = (codepoint << 6) | (next & 0x3F);
+    }
+    if ((length == 2 && codepoint < 0x80) || (length == 3 && codepoint < 0x800) ||
+        (length == 4 && codepoint < 0x10000) || codepoint > 0x10FFFF ||
+        (codepoint >= 0xD800 && codepoint <= 0xDFFF)) {
+      return false;
+    }
+    index += length;
+  }
+  return true;
+}
+
+std::string sanitize_utf8_bytes(const std::string& text) {
+  std::string output;
+  output.reserve(text.size());
+  const auto* data = reinterpret_cast<const unsigned char*>(text.data());
+  const std::size_t size = text.size();
+  std::size_t index = 0;
+  while (index < size) {
+    const unsigned char lead = data[index];
+    if (lead < 0x80) {
+      if (lead == '\0') {
+        ++index;
+        continue;
+      }
+      output.push_back(static_cast<char>(lead));
+      ++index;
+      continue;
+    }
+    std::size_t length = 0;
+    uint32_t codepoint = 0;
+    if ((lead & 0xE0) == 0xC0) {
+      length = 2;
+      codepoint = lead & 0x1F;
+    } else if ((lead & 0xF0) == 0xE0) {
+      length = 3;
+      codepoint = lead & 0x0F;
+    } else if ((lead & 0xF8) == 0xF0) {
+      length = 4;
+      codepoint = lead & 0x07;
+    }
+    bool valid = length != 0 && index + length <= size;
+    if (valid) {
+      for (std::size_t offset = 1; offset < length; ++offset) {
+        const unsigned char next = data[index + offset];
+        if ((next & 0xC0) != 0x80) {
+          valid = false;
+          break;
+        }
+        codepoint = (codepoint << 6) | (next & 0x3F);
+      }
+      if (valid && ((length == 2 && codepoint < 0x80) || (length == 3 && codepoint < 0x800) ||
+                    (length == 4 && codepoint < 0x10000) || codepoint > 0x10FFFF ||
+                    (codepoint >= 0xD800 && codepoint <= 0xDFFF))) {
+        valid = false;
+      }
+    }
+    if (!valid) {
+      ++index;
+      continue;
+    }
+    if (codepoint == 0xFFFD) {
+      index += length;
+      continue;
+    }
+    output.append(text, index, length);
+    index += length;
+  }
+  return output;
+}
+
+std::string decode_utf16_to_utf8(const std::string& raw, bool little_endian) {
+  std::string output;
+  auto read_unit = [&](std::size_t offset) -> uint32_t {
+    const auto first = static_cast<unsigned char>(raw[offset]);
+    const auto second = static_cast<unsigned char>(raw[offset + 1]);
+    return little_endian ? static_cast<uint32_t>(first | (second << 8))
+                         : static_cast<uint32_t>((first << 8) | second);
+  };
+  for (std::size_t index = 0; index + 1 < raw.size(); index += 2) {
+    uint32_t unit = read_unit(index);
+    uint32_t codepoint = unit;
+    if (unit >= 0xD800 && unit <= 0xDBFF) {
+      if (index + 3 >= raw.size()) {
+        break;
+      }
+      const uint32_t low = read_unit(index + 2);
+      if (low < 0xDC00 || low > 0xDFFF) {
+        output.push_back('?');
+        continue;
+      }
+      codepoint = 0x10000 + ((unit - 0xD800) << 10) + (low - 0xDC00);
+      index += 2;
+    } else if (unit >= 0xDC00 && unit <= 0xDFFF) {
+      output.push_back('?');
+      continue;
+    }
+    if (codepoint == 0) {
+      continue;
+    }
+    if (codepoint < 0x80) {
+      output.push_back(static_cast<char>(codepoint));
+    } else if (codepoint < 0x800) {
+      output.push_back(static_cast<char>(0xC0 | (codepoint >> 6)));
+      output.push_back(static_cast<char>(0x80 | (codepoint & 0x3F)));
+    } else if (codepoint < 0x10000) {
+      output.push_back(static_cast<char>(0xE0 | (codepoint >> 12)));
+      output.push_back(static_cast<char>(0x80 | ((codepoint >> 6) & 0x3F)));
+      output.push_back(static_cast<char>(0x80 | (codepoint & 0x3F)));
+    } else {
+      output.push_back(static_cast<char>(0xF0 | (codepoint >> 18)));
+      output.push_back(static_cast<char>(0x80 | ((codepoint >> 12) & 0x3F)));
+      output.push_back(static_cast<char>(0x80 | ((codepoint >> 6) & 0x3F)));
+      output.push_back(static_cast<char>(0x80 | (codepoint & 0x3F)));
+    }
+  }
+  return output;
+}
+
+std::string normalize_log_text(const std::string& raw) {
+  std::string text = raw;
+  if (text.size() >= 2) {
+    const auto first = static_cast<unsigned char>(text[0]);
+    const auto second = static_cast<unsigned char>(text[1]);
+    if (first == 0xFF && second == 0xFE) {
+      return sanitize_utf8_bytes(decode_utf16_to_utf8(text.substr(2), true));
+    }
+    if (first == 0xFE && second == 0xFF) {
+      return sanitize_utf8_bytes(decode_utf16_to_utf8(text.substr(2), false));
+    }
+  }
+  if (text.size() >= 3) {
+    const auto a = static_cast<unsigned char>(text[0]);
+    const auto b = static_cast<unsigned char>(text[1]);
+    const auto c = static_cast<unsigned char>(text[2]);
+    if (a == 0xEF && b == 0xBB && c == 0xBF) {
+      text.erase(0, 3);
+    }
+  }
+  if (is_valid_utf8_bytes(text)) {
+    return sanitize_utf8_bytes(text);
+  }
+#ifdef _WIN32
+  // Java writes stderr/stdout using the Windows ANSI code page. Convert legacy
+  // GBK/CP936 text before the JSON layer sees it so Chinese exception messages stay readable.
+  const UINT code_pages[] = {GetACP(), 936, 1252};
+  for (const UINT code_page : code_pages) {
+    if (code_page == CP_UTF8) {
+      continue;
+    }
+    int wide_length = MultiByteToWideChar(code_page, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
+    if (wide_length <= 0) {
+      continue;
+    }
+    std::wstring wide(static_cast<std::size_t>(wide_length), L'\0');
+    if (MultiByteToWideChar(code_page, 0, text.data(), static_cast<int>(text.size()), wide.data(), wide_length) <= 0) {
+      continue;
+    }
+    int utf8_length = WideCharToMultiByte(CP_UTF8, 0, wide.data(), wide_length, nullptr, 0, nullptr, nullptr);
+    if (utf8_length <= 0) {
+      continue;
+    }
+    std::string converted(static_cast<std::size_t>(utf8_length), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, wide.data(), wide_length, converted.data(), utf8_length, nullptr, nullptr);
+    if (is_valid_utf8_bytes(converted)) {
+      return sanitize_utf8_bytes(converted);
+    }
+  }
+#endif
+  return sanitize_utf8_bytes(text);
+}
+
+std::string utf8_truncate_bytes(const std::string& text, std::size_t limit) {
+  if (text.size() <= limit) {
+    return text;
+  }
+  std::size_t cut = limit;
+  while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80) {
+    --cut;
+  }
+  return text.substr(0, cut);
+}
+
 std::string read_file_tail(const fs::path& path, std::size_t max_bytes, int max_lines) {
   std::ifstream input(path, std::ios::binary);
   if (!input) {
@@ -11230,23 +12882,55 @@ std::string read_file_tail(const fs::path& path, std::size_t max_bytes, int max_
   input.seekg(static_cast<std::streamoff>(size - static_cast<std::streamoff>(limit)), std::ios::beg);
   std::string content(limit, '\0');
   input.read(content.data(), static_cast<std::streamsize>(limit));
-  if (max_lines <= 0) {
-    return content;
+  if (limit < static_cast<std::size_t>(size)) {
+    const std::size_t first_newline = content.find('\n');
+    if (first_newline != std::string::npos) {
+      content.erase(0, first_newline + 1);
+    }
   }
-  int lines = 0;
-  std::size_t position = content.size();
-  while (position > 0) {
-    --position;
-    if (content[position] == '\n') {
-      ++lines;
-      if (lines > max_lines) {
-        content = content.substr(position + 1);
-        break;
+  if (max_lines > 0) {
+    int lines = 0;
+    std::size_t position = content.size();
+    while (position > 0) {
+      --position;
+      if (content[position] == '\n') {
+        ++lines;
+        if (lines > max_lines) {
+          content = content.substr(position + 1);
+          break;
+        }
       }
     }
   }
-  return content;
+  return normalize_log_text(content);
 }
+
+#ifdef _WIN32
+std::mutex g_server_stdin_mutex;
+std::map<long long, HANDLE> g_server_stdin_handles;
+
+bool send_server_stdin_line(long long pid, const std::string& line) {
+  std::lock_guard<std::mutex> lock(g_server_stdin_mutex);
+  auto it = g_server_stdin_handles.find(pid);
+  if (it == g_server_stdin_handles.end() || it->second == nullptr || it->second == INVALID_HANDLE_VALUE) {
+    return false;
+  }
+  DWORD written = 0;
+  const BOOL ok = WriteFile(it->second, line.data(), static_cast<DWORD>(line.size()), &written, nullptr);
+  return ok && written == line.size();
+}
+
+void close_server_stdin(long long pid) {
+  std::lock_guard<std::mutex> lock(g_server_stdin_mutex);
+  auto it = g_server_stdin_handles.find(pid);
+  if (it != g_server_stdin_handles.end()) {
+    if (it->second != nullptr && it->second != INVALID_HANDLE_VALUE) {
+      CloseHandle(it->second);
+    }
+    g_server_stdin_handles.erase(it);
+  }
+}
+#endif
 
 long long spawn_server_process(const std::string& executable, const std::vector<std::string>& arguments,
                                const std::string& working_directory, const fs::path& log_path, std::string& error_message) {
@@ -11269,13 +12953,20 @@ long long spawn_server_process(const std::string& executable, const std::vector<
   if (log_handle == INVALID_HANDLE_VALUE) {
     return spawn_detached(executable, arguments, working_directory, error_message);
   }
-  HANDLE null_handle = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &attributes, OPEN_EXISTING,
-                                   FILE_ATTRIBUTE_NORMAL, nullptr);
+  HANDLE stdin_read = INVALID_HANDLE_VALUE;
+  HANDLE stdin_write = INVALID_HANDLE_VALUE;
+  if (!CreatePipe(&stdin_read, &stdin_write, &attributes, 0)) {
+    stdin_read = INVALID_HANDLE_VALUE;
+    stdin_write = INVALID_HANDLE_VALUE;
+  } else {
+    SetHandleInformation(stdin_read, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+    SetHandleInformation(stdin_write, HANDLE_FLAG_INHERIT, 0);
+  }
   STARTUPINFOW startup{};
   startup.cb = sizeof(startup);
   startup.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
   startup.wShowWindow = SW_HIDE;
-  startup.hStdInput = null_handle == INVALID_HANDLE_VALUE ? nullptr : null_handle;
+  startup.hStdInput = stdin_read != INVALID_HANDLE_VALUE ? stdin_read : nullptr;
   startup.hStdOutput = log_handle;
   startup.hStdError = log_handle;
   const std::wstring executable_wide = utf8_to_wide(executable);
@@ -11287,12 +12978,19 @@ long long spawn_server_process(const std::string& executable, const std::vector<
                                       CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP, nullptr,
                                       working_directory.empty() ? nullptr : working_wide.c_str(), &startup, &process);
   CloseHandle(log_handle);
-  if (null_handle != INVALID_HANDLE_VALUE) {
-    CloseHandle(null_handle);
+  if (stdin_read != INVALID_HANDLE_VALUE) {
+    CloseHandle(stdin_read);
   }
   if (!created) {
+    if (stdin_write != INVALID_HANDLE_VALUE) {
+      CloseHandle(stdin_write);
+    }
     error_message = "无法创建进程";
     return -1;
+  }
+  if (stdin_write != INVALID_HANDLE_VALUE) {
+    std::lock_guard<std::mutex> lock(g_server_stdin_mutex);
+    g_server_stdin_handles[static_cast<long long>(process.dwProcessId)] = stdin_write;
   }
   CloseHandle(process.hThread);
   CloseHandle(process.hProcess);
@@ -11330,6 +13028,200 @@ long long spawn_server_process(const std::string& executable, const std::vector<
   }
   return static_cast<long long>(pid);
 #endif
+}
+
+std::string server_core_display_name(const std::string& core) {
+  if (core == "vanilla") return "Vanilla";
+  if (core == "paper") return "Paper";
+  if (core == "purpur") return "Purpur";
+  if (core == "folia") return "Folia";
+  if (core == "fabric") return "Fabric";
+  if (core == "forge") return "Forge";
+  if (core == "neoforge") return "NeoForge";
+  if (core == "velocity") return "Velocity";
+  if (core == "waterfall") return "Waterfall";
+  return core;
+}
+
+bool ensure_server_jar(AclCore* core, const std::string& id, const nlohmann::json& metadata, bool& downloaded,
+                       int32_t& error_code, std::string& error_key, std::string& error_message) {
+  downloaded = false;
+  if (metadata.contains("aclServer") && metadata["aclServer"].is_object()) {
+    const auto& info = metadata["aclServer"];
+    const std::string kind = info.value("kind", "jar");
+    const fs::path directory = server_directory(core, id);
+    std::error_code ec;
+    if (kind == "jar") {
+      const fs::path target = directory / "server.jar";
+      if (fs::is_regular_file(target, ec) && fs::file_size(target, ec) > 0) {
+        return true;
+      }
+      const std::string url = info.value("downloadUrl", "");
+      const std::uint64_t size = info.value("downloadSize", 0ULL);
+      std::string download_error;
+      if (!ensure_verified_file(url, target, info.value("downloadSha1", ""), size, downloaded, download_error,
+                                effective_download_speed_limit(core)) ||
+          !server_verify_sha256(target, info.value("downloadSha256", ""))) {
+        fs::remove(target, ec);
+        error_code = kDownloadFailed;
+        error_key = "DOWNLOAD_FAILED";
+        error_message = download_error.empty() ? "服务端核心下载失败或校验失败" : download_error;
+        return false;
+      }
+      return true;
+    }
+    if (kind == "fabric") {
+      if (fs::is_regular_file(directory / "fabric-server-launch.jar", ec) || fs::is_regular_file(directory / "server.jar", ec)) {
+        return true;
+      }
+      error_code = kServerPrepareFailed;
+      error_key = "SERVER_PREPARE_FAILED";
+      error_message = "Fabric 服务端尚未安装，请重新执行安装";
+      return false;
+    }
+    const std::string args = info.value("launchArgsFile", "");
+    if (!args.empty() && fs::is_regular_file(directory / args, ec)) {
+      return true;
+    }
+    error_code = kServerPrepareFailed;
+    error_key = "SERVER_PREPARE_FAILED";
+    error_message = "服务端尚未安装完成，请重新执行安装";
+    return false;
+  }
+  const std::string lower_id = lowercase_ascii(id);
+  if (lower_id.find("fabric") != std::string::npos || lower_id.find("forge") != std::string::npos ||
+      lower_id.find("quilt") != std::string::npos || lower_id.find("neoforge") != std::string::npos ||
+      lower_id.find("loader") != std::string::npos || metadata.contains("inheritsFrom")) {
+    error_code = kServerLoaderUnsupported;
+    error_key = "SERVER_LOADER_UNSUPPORTED";
+    error_message = "开服仅支持 Mojang 官方原版服务端";
+    return false;
+  }
+  const fs::path directory = server_directory(core, id);
+  std::error_code ec;
+  fs::create_directories(directory / "logs", ec);
+  if (ec) {
+    error_code = kServerPrepareFailed;
+    error_key = "SERVER_PREPARE_FAILED";
+    error_message = "无法创建服务端目录";
+    return false;
+  }
+  const fs::path properties_path = directory / "server.properties";
+  if (!fs::exists(properties_path, ec)) {
+    std::string properties_error;
+    if (!write_server_properties(properties_path, default_server_properties(), properties_error)) {
+      error_code = kServerPrepareFailed;
+      error_key = "SERVER_PREPARE_FAILED";
+      error_message = properties_error;
+      return false;
+    }
+  }
+  if (!metadata.contains("downloads") || !metadata["downloads"].is_object() ||
+      !metadata["downloads"].contains("server") || !metadata["downloads"]["server"].is_object()) {
+    error_code = kServerNotAvailable;
+    error_key = "SERVER_NOT_AVAILABLE";
+    error_message = "该版本没有可用的 Mojang 官方服务端下载";
+    return false;
+  }
+  const auto& server = metadata["downloads"]["server"];
+  const std::string url = server.value("url", "");
+  const std::string expected_sha1 = server.value("sha1", "");
+  const std::uint64_t expected_size =
+      server.contains("size") && server["size"].is_number_unsigned() ? server["size"].get<std::uint64_t>() : 0;
+  if (url.empty() || expected_sha1.empty()) {
+    error_code = kServerNotAvailable;
+    error_key = "SERVER_NOT_AVAILABLE";
+    error_message = "该版本缺少官方服务端校验信息";
+    return false;
+  }
+  const fs::path target = directory / "server.jar";
+  if (file_matches_sha1(target, expected_sha1, expected_size)) {
+    return true;
+  }
+  if (url.rfind("file://", 0) == 0) {
+    const fs::path source = url.substr(7);
+    const fs::path temp = directory / "server.jar.download";
+    fs::copy_file(source, temp, fs::copy_options::overwrite_existing, ec);
+    if (ec) {
+      error_code = kDownloadFailed;
+      error_key = "DOWNLOAD_FAILED";
+      error_message = "无法读取本地服务端文件";
+      return false;
+    }
+    if (!file_matches_sha1(temp, expected_sha1, expected_size)) {
+      fs::remove(temp, ec);
+      error_code = kHashMismatch;
+      error_key = "HASH_MISMATCH";
+      error_message = "服务端文件 SHA-1 或大小校验失败";
+      return false;
+    }
+    fs::remove(target, ec);
+    ec.clear();
+    fs::rename(temp, target, ec);
+    if (ec) {
+      fs::remove(temp, ec);
+      error_code = kServerPrepareFailed;
+      error_key = "SERVER_PREPARE_FAILED";
+      error_message = "无法保存服务端文件";
+      return false;
+    }
+    downloaded = true;
+    return true;
+  }
+  if (!valid_url(url)) {
+    error_code = kServerNotAvailable;
+    error_key = "SERVER_NOT_AVAILABLE";
+    error_message = "官方服务端下载地址无效";
+    return false;
+  }
+  std::string download_error;
+  if (!ensure_verified_file(url, target, expected_sha1, expected_size, downloaded, download_error,
+                            effective_download_speed_limit(core))) {
+    const bool exists_after = fs::exists(target, ec);
+    if (exists_after) {
+      fs::remove(target, ec);
+      error_code = kHashMismatch;
+      error_key = "HASH_MISMATCH";
+      error_message = "服务端文件 SHA-1 或大小校验失败";
+    } else {
+      error_code = kDownloadFailed;
+      error_key = "DOWNLOAD_FAILED";
+      error_message = download_error.empty() ? "官方服务端下载失败" : download_error;
+    }
+    return false;
+  }
+  return true;
+}
+
+nlohmann::json server_backups_json(const fs::path& directory) {
+  nlohmann::json backups = nlohmann::json::array();
+  const fs::path backups_dir = directory / "backups";
+  std::error_code ec;
+  if (!fs::is_directory(backups_dir, ec)) {
+    return backups;
+  }
+  std::vector<fs::path> files;
+  for (const auto& entry : fs::directory_iterator(backups_dir, ec)) {
+    if (entry.is_regular_file(ec) && entry.path().extension() == ".tar" &&
+        path_utf8(entry.path().filename()).rfind("backup-", 0) == 0) {
+      files.push_back(entry.path());
+    }
+  }
+  std::sort(files.begin(), files.end(), [](const fs::path& left, const fs::path& right) {
+    return path_utf8(left.filename()) > path_utf8(right.filename());
+  });
+  for (const auto& file : files) {
+    const auto timestamp = fs::last_write_time(file, ec);
+    const long long created = ec ? 0
+                                 : std::chrono::duration_cast<std::chrono::seconds>(timestamp.time_since_epoch()).count();
+    ec.clear();
+    backups.push_back({
+        {"name", path_utf8(file.filename())},
+        {"bytes", static_cast<std::uint64_t>(fs::file_size(file, ec))},
+        {"createdAt", created},
+    });
+  }
+  return backups;
 }
 
 void append_tar_octal(std::array<char, 512>& header, std::size_t offset, std::size_t width, std::uint64_t value) {
@@ -11402,6 +13294,158 @@ bool write_tar_file(std::ofstream& archive, const fs::path& source, const std::s
   }
   return true;
 }
+
+bool create_tar_backup(const fs::path& directory, const std::string& level_name, nlohmann::json& backup,
+                       std::string& error_message) {
+  backup = nullptr;
+  const fs::path level_dir = directory / level_name;
+  std::error_code ec;
+  if (!fs::is_directory(level_dir, ec)) {
+    return true;
+  }
+  std::vector<std::pair<std::string, fs::path>> entries;
+  for (const auto& entry : fs::recursive_directory_iterator(level_dir, ec)) {
+    if (ec) {
+      break;
+    }
+    if (entry.is_regular_file(ec)) {
+      const std::string relative = level_name + "/" + path_generic_utf8(fs::relative(entry.path(), level_dir, ec));
+      entries.emplace_back(relative, entry.path());
+    }
+  }
+  if (entries.empty()) {
+    return true;
+  }
+  std::sort(entries.begin(), entries.end(), [](const auto& left, const auto& right) { return left.first < right.first; });
+  const fs::path backups_dir = directory / "backups";
+  fs::create_directories(backups_dir, ec);
+  if (ec) {
+    error_message = "无法创建备份目录";
+    return false;
+  }
+  std::string name;
+  for (int attempt = 0; attempt < 100; ++attempt) {
+    std::ostringstream stream;
+    stream << "backup-" << epoch_seconds_now() << "-" << std::setw(3) << std::setfill('0') << attempt << ".tar";
+    name = stream.str();
+    if (!fs::exists(backups_dir / name, ec)) {
+      break;
+    }
+  }
+  const fs::path archive_path = backups_dir / name;
+  std::ofstream archive(archive_path, std::ios::binary | std::ios::trunc);
+  if (!archive) {
+    error_message = "无法创建备份文件";
+    return false;
+  }
+  std::uint64_t total_bytes = 0;
+  for (const auto& entry : entries) {
+    if (!write_tar_file(archive, entry.second, entry.first, total_bytes, error_message)) {
+      archive.close();
+      fs::remove(archive_path, ec);
+      return false;
+    }
+  }
+  std::array<char, 1024> trailer{};
+  archive.write(trailer.data(), static_cast<std::streamsize>(trailer.size()));
+  archive.close();
+  if (!archive) {
+    fs::remove(archive_path, ec);
+    error_message = "保存备份文件失败";
+    return false;
+  }
+  backup = {{"name", name}, {"files", static_cast<int>(entries.size())}, {"bytes", total_bytes}};
+  std::vector<std::string> names;
+  for (const auto& entry : fs::directory_iterator(backups_dir, ec)) {
+    if (entry.is_regular_file(ec) && entry.path().extension() == ".tar" &&
+        path_utf8(entry.path().filename()).rfind("backup-", 0) == 0) {
+      names.push_back(path_utf8(entry.path().filename()));
+    }
+  }
+  std::sort(names.begin(), names.end(), std::greater<std::string>());
+  for (std::size_t index = 5; index < names.size(); ++index) {
+    fs::remove(backups_dir / names[index], ec);
+  }
+  return true;
+}
+
+nlohmann::json build_server_status(const AclCore* core, const std::string& id, const nlohmann::json& metadata) {
+  const fs::path directory = server_directory(core, id);
+  std::error_code ec;
+  const std::map<std::string, std::string> properties = read_server_properties(directory / "server.properties");
+  const nlohmann::json properties_json = server_properties_json(properties);
+  int port = property_as_int(properties, "server-port", 25565);
+  long long pid = 0;
+  int state_port = 0;
+  bool running = false;
+  if (read_server_state(directory, pid, state_port) && process_alive(pid)) {
+    running = true;
+    port = state_port;
+  } else {
+    pid = 0;
+  }
+  bool jar_installed = false;
+  std::uint64_t jar_bytes = 0;
+  const std::string server_kind = metadata.contains("aclServer") && metadata["aclServer"].is_object()
+                                      ? metadata["aclServer"].value("kind", "jar")
+                                      : std::string("vanilla");
+  fs::path jar_path = directory / "server.jar";
+  if (server_kind == "fabric" && !fs::is_regular_file(jar_path, ec)) {
+    jar_path = directory / "fabric-server-launch.jar";
+  }
+  if (server_kind == "forge" || server_kind == "neoforge") {
+    const std::string args = metadata.value("aclServer", nlohmann::json::object()).value("launchArgsFile", "");
+    if (!args.empty() && fs::is_regular_file(directory / args, ec)) {
+      jar_installed = true;
+    }
+    if (fs::is_regular_file(jar_path, ec)) {
+      jar_bytes = static_cast<std::uint64_t>(fs::file_size(jar_path, ec));
+    }
+  } else if (fs::is_regular_file(jar_path, ec)) {
+    jar_installed = true;
+    jar_bytes = static_cast<std::uint64_t>(fs::file_size(jar_path, ec));
+  }
+  std::uint64_t directory_bytes = 0;
+  if (fs::is_directory(directory, ec)) {
+    for (fs::recursive_directory_iterator it(directory, fs::directory_options::skip_permission_denied, ec), end; it != end; it.increment(ec)) {
+      if (ec) break;
+      if (it->is_regular_file(ec)) {
+        directory_bytes += static_cast<std::uint64_t>(fs::file_size(it->path(), ec));
+      }
+    }
+  }
+  return {
+      {"id", id},
+      {"kind", server_kind},
+      {"core", metadata.contains("aclServer") ? metadata["aclServer"].value("core", server_kind) : std::string("vanilla")},
+      {"coreName", metadata.contains("aclServer") ? metadata["aclServer"].value("coreName", server_core_display_name(server_kind)) : std::string("Vanilla")},
+      {"mcVersion", metadata.contains("aclServer") ? metadata["aclServer"].value("mcVersion", id) : id},
+      {"loaderVersion", metadata.contains("aclServer") ? metadata["aclServer"].value("version", "") : std::string("")},
+      {"directoryBytes", directory_bytes},
+      {"directory", path_utf8(directory)},
+      {"serverDirectory", path_utf8(directory)},
+      {"jarPath", path_utf8(jar_path)},
+      {"configPath", path_utf8(directory / "server.properties")},
+      {"eulaPath", path_utf8(directory / "eula.txt")},
+      {"logPath", path_utf8(directory / "logs" / "acl-console.log")},
+      {"supported", true},
+      {"type", metadata.value("type", "release")},
+      {"jarInstalled", jar_installed},
+      {"jarBytes", jar_bytes},
+      {"eulaAccepted", server_eula_accepted(directory)},
+      {"running", running},
+      {"pid", pid},
+      {"port", port},
+      {"localAddress", local_lan_address()},
+      {"address", local_lan_address() + ":" + std::to_string(port)},
+      {"requiredJavaMajor", required_java_major_from_metadata(metadata, id)},
+      {"properties", properties_json},
+      {"backups", server_backups_json(directory)},
+      {"backupRetention", 5},
+      {"logTail", read_file_tail(directory / "logs" / "acl-console.log", 4096, 40)},
+  };
+}
+
 
 nlohmann::json verify_java_installation(AclCore* core, const std::string& id, bool& healthy, std::string& error_message,
                                        bool fast) {
@@ -11688,9 +13732,10 @@ bool repair_java_files_from_metadata(AclCore* core, const std::string& id, const
 }
 
 std::string compact_log_line(const std::string& line) {
+  const std::string clean = sanitize_utf8_bytes(normalize_log_text(line));
   std::string compact;
   bool previous_space = false;
-  for (const char ch : line) {
+  for (const char ch : clean) {
     const unsigned char uch = static_cast<unsigned char>(ch);
     if (uch < 32 || ch == '\t' || ch == '\r') {
       if (!previous_space) {
@@ -11713,7 +13758,7 @@ std::string compact_log_line(const std::string& line) {
     compact.pop_back();
   }
   if (compact.size() > 220) {
-    compact = compact.substr(0, 217) + "...";
+    compact = utf8_truncate_bytes(compact, 217) + "...";
   }
   return compact;
 }
@@ -11775,7 +13820,7 @@ std::string strip_memory_jvm_args(const std::string& jvm_args) {
 }
 
 nlohmann::json build_java_diagnosis(AclCore* core, const AppConfig& config, const std::string& version_id,
-                                    int crash_exit_code = 0) {
+                                    int crash_exit_code = 0, bool scan_logs = false) {
   nlohmann::json issues = nlohmann::json::array();
   nlohmann::json checks = nlohmann::json::array();
   nlohmann::json reasoning = nlohmann::json::array();
@@ -11800,6 +13845,9 @@ nlohmann::json build_java_diagnosis(AclCore* core, const AppConfig& config, cons
     checks.push_back({{"id", id}, {"label", label}, {"status", status}, {"detail", detail}});
   };
   std::error_code ec;
+  int file_issue_count = 0;
+  bool file_repairable = false;
+  bool version_incomplete = false;
   const fs::path version_dir = java_version_dir_by_id(core, version_id);
   nlohmann::json metadata;
   bool metadata_ok = read_java_version_metadata_file(version_dir, metadata);
@@ -11812,7 +13860,7 @@ nlohmann::json build_java_diagnosis(AclCore* core, const AppConfig& config, cons
   if (!fs::exists(metadata_path, ec)) {
     add_issue("METADATA_MISSING", "error", "files", "版本元数据缺失",
               "未找到 " + version_id + " 的版本文件",
-              "重新下载版本文件", true, "repair_files",
+              "在版本管理里重新下载或重新导入完整版本", false, "",
               nlohmann::json::array({path_utf8(metadata_path.filename())}));
     add_check("version", "版本文件", "error", "版本元数据缺失");
   } else {
@@ -11822,11 +13870,65 @@ nlohmann::json build_java_diagnosis(AclCore* core, const AppConfig& config, cons
         !metadata["mainClass"].is_string() || metadata["mainClass"].get<std::string>().empty()) {
       add_issue("METADATA_CORRUPT", "error", "files", "版本元数据损坏",
                 "版本文件无效或缺少主类",
-                "重新下载版本文件", true, "repair_files",
+                "在版本管理里重新下载或重新导入完整版本", false, "",
                 nlohmann::json::array({path_utf8(metadata_path.filename())}));
       add_check("version", "版本文件", "error", "版本元数据损坏");
     } else {
       metadata_ok = true;
+      bool has_repair_source = false;
+      if (metadata.contains("downloads") && metadata["downloads"].is_object() && metadata["downloads"].contains("client") &&
+          metadata["downloads"]["client"].is_object()) {
+        const auto& client = metadata["downloads"]["client"];
+        if (valid_url(client.value("url", "")) && valid_sha1(client.value("sha1", ""))) {
+          has_repair_source = true;
+        }
+      }
+      if (!has_repair_source && metadata.contains("libraries") && metadata["libraries"].is_array()) {
+        std::vector<LibraryDownload> repair_libraries;
+        std::string repair_library_error;
+        if (collect_library_downloads(metadata, repair_libraries, repair_library_error)) {
+          for (const auto& library : repair_libraries) {
+            if (valid_url(library.url) && (valid_sha1(library.sha1) || library.size > 0)) {
+              has_repair_source = true;
+              break;
+            }
+          }
+        }
+      }
+      if (!has_repair_source && metadata.contains("assetIndex") && metadata["assetIndex"].is_object()) {
+        const auto& index = metadata["assetIndex"];
+        if (valid_url(index.value("url", "")) && valid_sha1(index.value("sha1", ""))) {
+          has_repair_source = true;
+        }
+      }
+      file_repairable = has_repair_source;
+      const bool inherits_parent = metadata.contains("inheritsFrom") && metadata["inheritsFrom"].is_string() &&
+                                   !metadata["inheritsFrom"].get<std::string>().empty();
+      const bool has_client_download = metadata.contains("downloads") && metadata["downloads"].is_object() &&
+                                       metadata["downloads"].contains("client") && metadata["downloads"]["client"].is_object();
+      const bool has_library_entries = metadata.contains("libraries") && metadata["libraries"].is_array() &&
+                                       !metadata["libraries"].empty();
+      bool has_valid_client_jar = false;
+      {
+        std::vector<fs::path> jar_candidates;
+        jar_candidates.push_back(version_dir / (version_id + ".jar"));
+        if (metadata.contains("jar") && metadata["jar"].is_string() && !metadata["jar"].get<std::string>().empty()) {
+          jar_candidates.push_back(version_dir / (metadata["jar"].get<std::string>() + ".jar"));
+        }
+        for (const auto& jar_path : jar_candidates) {
+          std::error_code jar_ec;
+          if (!fs::is_regular_file(jar_path, jar_ec) || fs::file_size(jar_path, jar_ec) < 1024) continue;
+          std::ifstream jar_in(jar_path, std::ios::binary);
+          unsigned char magic[4] = {0, 0, 0, 0};
+          jar_in.read(reinterpret_cast<char*>(magic), 4);
+          if (jar_in.gcount() == 4 && magic[0] == 'P' && magic[1] == 'K') {
+            has_valid_client_jar = true;
+            break;
+          }
+        }
+      }
+      const bool standalone_incomplete =
+          !inherits_parent && !has_client_download && !has_library_entries && !has_valid_client_jar;
       bool healthy = false;
       std::string verify_error;
       const nlohmann::json file_issues = verify_java_installation(core, version_id, healthy, verify_error, true);
@@ -11844,21 +13946,42 @@ nlohmann::json build_java_diagnosis(AclCore* core, const AppConfig& config, cons
           evidence.push_back(item.value("path", ""));
         }
       }
-      if (missing > 0) {
-        add_issue("FILES_MISSING", "error", "files", "游戏文件缺失",
-                  std::to_string(missing) + " 个文件缺失",
-                  "重新下载缺失文件", true, "repair_files", evidence);
-      }
-      if (corrupt > 0) {
-        add_issue("FILES_CORRUPT", "error", "files", "游戏文件损坏",
-                  std::to_string(corrupt) + " 个文件损坏",
-                  "重新下载文件", true, "repair_files", evidence);
-      }
-      if (missing == 0 && corrupt == 0) {
-        add_check("version", "版本文件", "ok", "完整");
+      if (standalone_incomplete) {
+        version_incomplete = true;
+        file_issue_count += 1;
+        nlohmann::json incomplete_evidence = nlohmann::json::array();
+        incomplete_evidence.push_back(path_utf8(metadata_path.filename()));
+        const fs::path jar_path = version_dir / (version_id + ".jar");
+        if (fs::exists(jar_path, ec)) {
+          incomplete_evidence.push_back("versions/" + version_id + "/" + version_id + ".jar");
+          if (!has_valid_client_jar) {
+            incomplete_evidence.push_back("核心 jar 不是有效的游戏文件");
+          }
+        }
+        add_issue("VERSION_INCOMPLETE", "error", "files", "版本文件不完整",
+                  "这个版本缺少游戏核心或依赖信息，无法启动，通常是导入的文件夹不完整。",
+                  "删除这个版本后，重新导入完整的游戏文件夹或整合包", false, "", incomplete_evidence);
+        add_check("version", "版本文件", "error", "版本文件不完整");
       } else {
-        add_check("version", "版本文件", "error",
-                  "缺失 " + std::to_string(missing) + " 个文件 损坏 " + std::to_string(corrupt) + " 个文件");
+        file_issue_count = missing + corrupt;
+        if (missing > 0) {
+          add_issue("FILES_MISSING", "error", "files", "游戏文件缺失",
+                    std::to_string(missing) + " 个文件缺失",
+                    file_repairable ? "重新校验并补全游戏文件" : "删除这个版本后重新下载或重新导入完整版本",
+                    file_repairable, file_repairable ? "repair_files" : "", evidence);
+        }
+        if (corrupt > 0) {
+          add_issue("FILES_CORRUPT", "error", "files", "游戏文件损坏",
+                    std::to_string(corrupt) + " 个文件损坏",
+                    file_repairable ? "重新校验并补全游戏文件" : "删除这个版本后重新下载或重新导入完整版本",
+                    file_repairable, file_repairable ? "repair_files" : "", evidence);
+        }
+        if (missing == 0 && corrupt == 0) {
+          add_check("version", "版本文件", "ok", "完整");
+        } else {
+          add_check("version", "版本文件", "error",
+                    "缺失 " + std::to_string(missing) + " 个文件 损坏 " + std::to_string(corrupt) + " 个文件");
+        }
       }
     }
   }
@@ -11907,13 +14030,14 @@ nlohmann::json build_java_diagnosis(AclCore* core, const AppConfig& config, cons
       memory_check_detail += " 本机内存 " + std::to_string(total_mb) + " MB";
     }
   } else {
-    const bool memory_high = total_mb > 0 && (effective_mb > (total_mb * 60) / 100 || total_mb - effective_mb < 1024);
+    const int requested_mb = std::clamp(config.memoryMb, 512, 65536);
+    const bool memory_high = total_mb > 0 && (requested_mb > (total_mb * 60) / 100 || total_mb - requested_mb < 1024);
     const bool memory_low = total_mb >= 4096 && effective_mb < 1024;
     if (memory_high) {
       memory_check_status = "error";
-      memory_check_detail = "手动分配 " + std::to_string(effective_mb) + " MB 本机内存 " + std::to_string(total_mb) + " MB";
+      memory_check_detail = "手动分配 " + std::to_string(requested_mb) + " MB 本机内存 " + std::to_string(total_mb) + " MB";
       add_issue("MEMORY_TOO_HIGH", "error", "memory", "游戏内存分配过高",
-                "已分配 " + std::to_string(effective_mb) + " MB 本机 " + std::to_string(total_mb) + " MB",
+                "已分配 " + std::to_string(requested_mb) + " MB 本机 " + std::to_string(total_mb) + " MB",
                 "改为自动分配 推荐 " + std::to_string(recommended_mb) + " MB", true, "auto_memory");
     } else if (memory_low) {
       memory_check_status = "warning";
@@ -12051,7 +14175,7 @@ nlohmann::json build_java_diagnosis(AclCore* core, const AppConfig& config, cons
     log_source = "latest.log";
   }
   const fs::path launch_log = game_dir / "logs" / "acl-launch.log";
-  if (crash_exit_code != 0 && fs::exists(launch_log, ec)) {
+  if ((crash_exit_code != 0 || scan_logs) && fs::exists(launch_log, ec)) {
     const std::string launch_content = read_file_tail(launch_log, 65536, 600);
     if (!launch_content.empty()) {
       log_content += "\n" + launch_content;
@@ -12078,7 +14202,7 @@ nlohmann::json build_java_diagnosis(AclCore* core, const AppConfig& config, cons
       }
     }
   }
-  if (!log_content.empty() && crash_exit_code != 0) {
+  if (!log_content.empty() && (crash_exit_code != 0 || scan_logs)) {
     const std::string lower_log = to_lower_ascii(log_content);
     auto add_log_issue = [&](const std::string& code, const std::string& severity, const std::string& category,
                              const std::string& title, const std::string& detail, const std::string& suggestion,
@@ -12104,6 +14228,25 @@ nlohmann::json build_java_diagnosis(AclCore* core, const AppConfig& config, cons
       }
       add_issue(code, severity, category, title, detail, suggestion, fixable, action, evidence);
     };
+    const bool mods_actionable = !enabled_mod_files.empty();
+    const bool main_class_missing = lower_log.find("net.minecraft.client.main.main") != std::string::npos ||
+                                    lower_log.find("could not find or load main class") != std::string::npos;
+    const bool files_actionable = file_repairable && file_issue_count > 0 && !version_incomplete;
+    if (main_class_missing) {
+      log_codes.insert("LOG_MISSING_MAIN_CLASS");
+      const std::vector<std::string> main_needles = {"net.minecraft.client.main.main", "could not find or load main class"};
+      const std::string line = matching_log_line(log_content, main_needles);
+      nlohmann::json evidence = nlohmann::json::array();
+      if (!line.empty()) {
+        evidence.push_back(log_source + ": " + line);
+      }
+      add_issue("LOG_MISSING_MAIN_CLASS", "error", "files", "游戏核心文件不完整",
+                version_incomplete ? "这个版本缺少可启动的游戏核心，通常是导入的文件夹不完整。"
+                                   : "当前版本缺少 Minecraft 主类，核心 jar 不完整或与加载器不匹配。",
+                files_actionable ? "重新校验并补全游戏文件"
+                                 : "删除这个版本，重新导入完整的游戏文件夹或整合包",
+                files_actionable, files_actionable ? "repair_files" : "", evidence);
+    }
     add_log_issue("LOG_JAVA_TOO_OLD", "error", "java", "Java 版本与游戏不匹配",
                   "UnsupportedClassVersionError：Java 版本过低。",
                   "安装匹配的 Java", true, "install_java",
@@ -12117,19 +14260,24 @@ nlohmann::json build_java_diagnosis(AclCore* core, const AppConfig& config, cons
                   "更新显卡驱动或改用独立显卡", false, "",
                   {"glfw error", "pixel format not accelerated", "wgl: failed", "opengl context", "glx: failed",
                    "failed to create window", "unsupported opengl"});
-    add_log_issue("LOG_LIBRARY_MISSING", "error", "files", "游戏依赖缺失或不兼容",
-                  "依赖类或方法缺失。",
-                  "重新校验游戏文件", true, "repair_files",
-                  {"nomodclassdeffounderror", "classnotfoundexception", "nosuchmethoderror", "incompatibleclasschangeerror",
-                   "unsatisfiedlinkerror"});
+    if (!main_class_missing) {
+      add_log_issue("LOG_LIBRARY_MISSING", "error", "files", "游戏依赖缺失或不兼容",
+                    "依赖类或方法缺失。",
+                    files_actionable ? "重新校验并补全游戏文件" : "检查日志中缺失的依赖，必要时重新导入或重新下载版本",
+                    files_actionable, files_actionable ? "repair_files" : "",
+                    {"nomodclassdeffounderror", "classnotfoundexception", "nosuchmethoderror", "incompatibleclasschangeerror",
+                     "unsatisfiedlinkerror"});
+    }
     add_log_issue("LOG_MOD_CONFLICT", "error", "mods", "模组加载失败或冲突",
                   "模组加载失败。",
-                  "自动停用冲突或日志指向的模组，或手动打开模组目录处理", true, "repair_mods",
+                  mods_actionable ? "自动停用冲突或日志指向的模组，或手动打开模组目录处理"
+                                  : "没有可停用的模组，请检查日志中提到的加载器版本或手动打开目录处理",
+                  mods_actionable, mods_actionable ? "repair_mods" : "",
                   {"modloadingexception", "duplicate mods", "missing or unsupported mandatory dependencies",
                    "mixinapplyerror", "mixin transformation", "mod resolution"});
     add_log_issue("LOG_NETWORK", "warning", "network", "网络连接异常",
                   "连接超时或域名解析失败。",
-                  "检查网络连接", true, "repair_files",
+                  "检查网络连接", false, "",
                   {"unknownhostexception", "sockettimeoutexception", "connectexception", "connection timed out",
                    "failed to download"});
     add_log_issue("LOG_PERMISSION", "error", "environment", "文件访问权限不足",
@@ -12138,7 +14286,9 @@ nlohmann::json build_java_diagnosis(AclCore* core, const AppConfig& config, cons
                   {"accessdeniedexception", "permission denied"});
     add_log_issue("LOG_CORRUPT_JAR", "error", "files", "游戏核心文件或模组文件损坏",
                   "压缩包无法读取，通常来自未完成的下载或损坏的模组文件。",
-                  "校验并补全游戏文件，损坏的模组请重新下载", true, "repair_files",
+                  files_actionable ? "重新校验并补全游戏文件，损坏的模组请重新下载"
+                                   : "重新导入完整版本，或删除并重新下载损坏的模组",
+                  files_actionable, files_actionable ? "repair_files" : "",
                   {"invalid or corrupt jarfile", "zip end header not found", "error in opening zip file",
                    "zipfileexception", "zip exception"});
     add_log_issue("LOG_ACCESS_VIOLATION", "error", "graphics", "游戏进程发生内存访问冲突",
@@ -12147,12 +14297,16 @@ nlohmann::json build_java_diagnosis(AclCore* core, const AppConfig& config, cons
                   {"exception_access_violation", "hs_err_pid", "sigsegv", "fatal error in native code"});
     add_log_issue("LOG_MOD_DEPENDENCY", "error", "mods", "模组缺少前置或版本不兼容",
                   "模组加载器报告依赖未满足或版本冲突。",
-                  "自动停用日志指向的模组，或打开模组目录安装缺失前置", true, "repair_mods",
+                  mods_actionable ? "自动停用日志指向的模组，或打开模组目录安装缺失前置"
+                                  : "检查加载器与游戏版本是否匹配，或打开目录手动处理",
+                  mods_actionable, mods_actionable ? "repair_mods" : "",
                   {"missing or unsupported mandatory dependencies", "mod resolution encountered",
                    "requires version", "requires minecraft", "incompatible mod set"});
     add_log_issue("LOG_MIXIN_ERROR", "error", "mods", "模组 Mixin 注入失败",
                   "模组修改游戏代码时失败，常见于模组与当前游戏版本不匹配。",
-                  "自动停用日志指向的模组，或打开模组目录更新对应模组", true, "repair_mods",
+                  mods_actionable ? "自动停用日志指向的模组，或打开模组目录更新对应模组"
+                                  : "检查加载器与游戏版本是否匹配，或打开目录手动处理",
+                  mods_actionable, mods_actionable ? "repair_mods" : "",
                   {"mixinapplyerror", "mixin transformation failed", "invalidmixin", "mixin apply failed"});
     add_log_issue("LOG_CONFIG_ERROR", "warning", "config", "模组配置文件解析失败",
                   "配置文件格式错误，模组无法正常读取设置。",
@@ -12236,7 +14390,7 @@ nlohmann::json build_java_diagnosis(AclCore* core, const AppConfig& config, cons
       }
     }
   }
-  if (installed_mod_count > 0 && !log_content.empty() && crash_exit_code != 0) {
+  if (installed_mod_count > 0 && !log_content.empty() && (crash_exit_code != 0 || scan_logs)) {
     const std::string lower_log_for_mods = to_lower_ascii(log_content);
     const bool log_has_failure = lower_log_for_mods.find("exception") != std::string::npos ||
                                  lower_log_for_mods.find("error") != std::string::npos ||
@@ -12430,6 +14584,7 @@ bool create_world_backup_archive(const fs::path& saves_dir, const std::string& w
     return false;
   }
   if (retention <= 0) {
+    // 0 means "do not keep backups": clear old archives and skip creating a new one.
     auto existing = world_backups_json_for(backups_dir);
     for (const auto& item : existing) {
       const std::string backup_name = item.value("name", "");
@@ -12672,6 +14827,248 @@ std::string normalize_mod_stem(const std::string& filename) {
 }
 
 
+fs::path friends_state_path(const AclCore* core) {
+  return acl_dir(core) / "friends.json";
+}
+
+nlohmann::json default_friends_state() {
+  return {
+      {"accounts", nlohmann::json::array()},
+      {"session", {{"accountId", ""}, {"cookie", ""}, {"csrfToken", ""}}},
+      {"friendships", nlohmann::json::array()},
+      {"meta", nlohmann::json::object()},
+      {"requests", nlohmann::json::array()},
+      {"invites", nlohmann::json::array()},
+      {"joinRequests", nlohmann::json::array()},
+      {"presence", nlohmann::json::object()},
+      {"remotePresence", nlohmann::json::object()},
+  };
+}
+
+std::string normalize_acl_id(const std::string& value);
+bool valid_acl_id_format(const std::string& value);
+
+bool save_friends_state(const AclCore* core, const nlohmann::json& state, std::string& error_message);
+std::string acl_encrypt_session_secret(const std::string& plain);
+std::string acl_decrypt_session_secret(const std::string& encoded);
+
+bool load_friends_state(const AclCore* core, nlohmann::json& state, std::string& error_message) {
+  state = default_friends_state();
+  const fs::path file = friends_state_path(core);
+  std::error_code ec;
+  if (!fs::exists(file, ec)) {
+    return true;
+  }
+  std::ifstream input(file, std::ios::binary);
+  nlohmann::json parsed = nlohmann::json::parse(input, nullptr, false);
+  if (parsed.is_discarded() || !parsed.is_object()) {
+    error_message = "ACL 好友数据文件损坏";
+    return false;
+  }
+  auto string_value = [](const nlohmann::json& object, const char* key) -> std::string {
+    if (!object.is_object() || !object.contains(key)) {
+      return "";
+    }
+    const auto& value = object[key];
+    if (value.is_string()) {
+      return value.get<std::string>();
+    }
+    if (value.is_number_integer()) {
+      return std::to_string(value.get<long long>());
+    }
+    if (value.is_number_unsigned()) {
+      return std::to_string(value.get<unsigned long long>());
+    }
+    return "";
+  };
+  auto canonical_id = [](const std::string& raw) -> std::string {
+    const std::string normalized = normalize_acl_id(raw);
+    return valid_acl_id_format(normalized) ? normalized : std::string();
+  };
+  std::string me;
+  if (parsed.contains("session") && parsed["session"].is_object()) {
+    me = canonical_id(string_value(parsed["session"], "accountId"));
+  }
+  if (parsed.contains("accounts") && parsed["accounts"].is_array()) {
+    nlohmann::json cleaned = nlohmann::json::array();
+    std::set<std::string> seen;
+    for (const auto& raw_account : parsed["accounts"]) {
+      if (!raw_account.is_object()) {
+        continue;
+      }
+      nlohmann::json account = raw_account;
+      const std::string id = canonical_id(string_value(account, "id"));
+      if (id.empty() || !seen.insert(id).second) {
+        continue;
+      }
+      account["id"] = id;
+      cleaned.push_back(account);
+    }
+    state["accounts"] = cleaned;
+  }
+  if (parsed.contains("friendships") && parsed["friendships"].is_array()) {
+    nlohmann::json cleaned = nlohmann::json::array();
+    std::set<std::string> seen;
+    for (const auto& raw_item : parsed["friendships"]) {
+      if (!raw_item.is_object()) {
+        continue;
+      }
+      nlohmann::json item = raw_item;
+      const std::string a = canonical_id(item.value("a", ""));
+      const std::string b = canonical_id(item.value("b", ""));
+      if (a.empty() || b.empty() || a == b) {
+        continue;
+      }
+      const std::string key = a < b ? (a + ":" + b) : (b + ":" + a);
+      if (!seen.insert(key).second) {
+        continue;
+      }
+      item["a"] = a;
+      item["b"] = b;
+      cleaned.push_back(item);
+    }
+    state["friendships"] = cleaned;
+  }
+  if (parsed.contains("requests") && parsed["requests"].is_array()) {
+    nlohmann::json cleaned = nlohmann::json::array();
+    for (const auto& raw_item : parsed["requests"]) {
+      if (!raw_item.is_object()) {
+        continue;
+      }
+      nlohmann::json item = raw_item;
+      const std::string from = canonical_id(item.value("from", ""));
+      const std::string to = canonical_id(item.value("to", ""));
+      if (from.empty() || to.empty() || from == to) {
+        continue;
+      }
+      const std::string other = me.empty() ? std::string() : (from == me ? to : from);
+      const std::string request_id = canonical_id(item.value("id", ""));
+      item["from"] = from;
+      item["to"] = to;
+      item["id"] = !request_id.empty() ? request_id : (!other.empty() ? other : from);
+      cleaned.push_back(item);
+    }
+    state["requests"] = cleaned;
+  }
+  for (const char* key : {"invites", "joinRequests"}) {
+    if (!parsed.contains(key) || !parsed[key].is_array()) {
+      continue;
+    }
+    nlohmann::json cleaned = nlohmann::json::array();
+    for (const auto& raw_item : parsed[key]) {
+      if (!raw_item.is_object()) {
+        continue;
+      }
+      nlohmann::json item = raw_item;
+      const std::string from = canonical_id(item.value("from", ""));
+      const std::string to = canonical_id(item.value("to", ""));
+      if (from.empty() || to.empty() || from == to) {
+        continue;
+      }
+      item["from"] = from;
+      item["to"] = to;
+      cleaned.push_back(item);
+    }
+    state[key] = cleaned;
+  }
+  for (const char* key : {"meta", "presence", "remotePresence"}) {
+    if (parsed.contains(key) && parsed[key].is_object()) {
+      state[key] = parsed[key];
+    }
+  }
+  bool session_needs_migration = false;
+  if (parsed.contains("session") && parsed["session"].is_object()) {
+    state["session"]["accountId"] = me;
+    std::string legacy_cookie = string_value(parsed["session"], "cookie");
+    std::string legacy_csrf = string_value(parsed["session"], "csrfToken");
+    std::string cookie = legacy_cookie;
+    std::string csrf = legacy_csrf;
+    if (cookie.empty()) {
+      cookie = acl_decrypt_session_secret(string_value(parsed["session"], "cookieEnc"));
+    }
+    if (csrf.empty()) {
+      csrf = acl_decrypt_session_secret(string_value(parsed["session"], "csrfTokenEnc"));
+    }
+    if (!legacy_cookie.empty() || !legacy_csrf.empty()) {
+      session_needs_migration = true;
+    } else if (cookie.empty() && !string_value(parsed["session"], "cookieEnc").empty()) {
+      // A session copied from another PC / user cannot be decrypted with this
+      // device key. Drop it so copying the portable folder cannot carry a login.
+      cookie.clear();
+      csrf.clear();
+    }
+    state["session"]["cookie"] = cookie;
+    state["session"]["csrfToken"] = csrf;
+  }
+  for (const char* key : {"accountId", "cookie", "csrfToken", "cookieEnc", "csrfTokenEnc"}) {
+    if (!state["session"].contains(key) || !state["session"][key].is_string()) {
+      state["session"][key] = "";
+    }
+  }
+  if (state["session"].value("cookie", "").empty()) {
+    state["session"]["accountId"] = "";
+    state["session"]["cookie"] = "";
+    state["session"]["csrfToken"] = "";
+    state["session"]["cookieEnc"] = "";
+    state["session"]["csrfTokenEnc"] = "";
+  } else if (session_needs_migration) {
+    std::string ignored;
+    save_friends_state(core, state, ignored);
+  }
+  return true;
+}
+
+bool save_friends_state(const AclCore* core, const nlohmann::json& state, std::string& error_message) {
+  std::error_code ec;
+  fs::create_directories(acl_dir(core), ec);
+  if (ec) {
+    error_message = "无法创建 ACL 配置目录";
+    return false;
+  }
+  const fs::path target = friends_state_path(core);
+  const fs::path temp = acl_dir(core) / "friends.json.tmp";
+  nlohmann::json disk_state = state;
+  if (!disk_state.contains("session") || !disk_state["session"].is_object()) {
+    disk_state["session"] = nlohmann::json::object();
+  }
+  if (!disk_state["session"].contains("cookieEnc") || !disk_state["session"]["cookieEnc"].is_string()) {
+    disk_state["session"]["cookieEnc"] = "";
+  }
+  if (!disk_state["session"].contains("csrfTokenEnc") || !disk_state["session"]["csrfTokenEnc"].is_string()) {
+    disk_state["session"]["csrfTokenEnc"] = "";
+  }
+  const std::string plain_cookie = disk_state["session"].value("cookie", "");
+  const std::string plain_csrf = disk_state["session"].value("csrfToken", "");
+  if (!plain_cookie.empty()) {
+    disk_state["session"]["cookieEnc"] = acl_encrypt_session_secret(plain_cookie);
+    disk_state["session"]["cookie"] = "";
+  }
+  if (!plain_csrf.empty()) {
+    disk_state["session"]["csrfTokenEnc"] = acl_encrypt_session_secret(plain_csrf);
+    disk_state["session"]["csrfToken"] = "";
+  }
+  {
+    std::ofstream output(temp, std::ios::binary | std::ios::trunc);
+    if (!output) {
+      error_message = "无法写入 ACL 好友数据";
+      return false;
+    }
+    output << disk_state.dump(2);
+    if (!output.good()) {
+      error_message = "ACL 好友数据写入失败";
+      return false;
+    }
+  }
+  fs::remove(target, ec);
+  ec.clear();
+  fs::rename(temp, target, ec);
+  if (ec) {
+    error_message = "无法保存 ACL 好友数据";
+    return false;
+  }
+  return true;
+}
+
 bool valid_minecraft_username(const std::string& value) {
   std::size_t characters = 0;
   for (std::size_t index = 0; index < value.size();) {
@@ -12715,6 +15112,1733 @@ bool valid_minecraft_username(const std::string& value) {
     ++characters;
   }
   return characters >= 3 && characters <= 16;
+}
+
+bool valid_acl_username(const std::string& value) {
+  std::size_t characters = 0;
+  for (std::size_t index = 0; index < value.size();) {
+    const unsigned char lead = static_cast<unsigned char>(value[index]);
+    if (lead < 0x80) {
+      if (!((lead >= 'a' && lead <= 'z') || (lead >= 'A' && lead <= 'Z') || (lead >= '0' && lead <= '9') || lead == '_')) {
+        return false;
+      }
+      ++index;
+    } else {
+      unsigned int codepoint = 0;
+      std::size_t extra = 0;
+      if ((lead & 0xE0) == 0xC0) {
+        codepoint = lead & 0x1F;
+        extra = 1;
+      } else if ((lead & 0xF0) == 0xE0) {
+        codepoint = lead & 0x0F;
+        extra = 2;
+      } else if ((lead & 0xF8) == 0xF0) {
+        codepoint = lead & 0x07;
+        extra = 3;
+      } else {
+        return false;
+      }
+      if (index + extra >= value.size()) {
+        return false;
+      }
+      for (std::size_t offset = 1; offset <= extra; ++offset) {
+        const unsigned char continuation = static_cast<unsigned char>(value[index + offset]);
+        if ((continuation & 0xC0) != 0x80) {
+          return false;
+        }
+        codepoint = (codepoint << 6) | (continuation & 0x3F);
+      }
+      if ((extra == 1 && codepoint < 0x80) || (extra == 2 && codepoint < 0x800) ||
+          (extra == 3 && codepoint < 0x10000)) {
+        return false;
+      }
+      const bool is_chinese = (codepoint >= 0x4E00 && codepoint <= 0x9FFF) ||
+                              (codepoint >= 0x3400 && codepoint <= 0x4DBF);
+      if (!is_chinese) {
+        return false;
+      }
+      index += extra + 1;
+    }
+    ++characters;
+    if (characters > 16) {
+      return false;
+    }
+  }
+  return characters >= 3 && characters <= 16;
+}
+
+bool valid_acl_password(const std::string& value) {
+  if (has_control_characters(value)) {
+    return false;
+  }
+  std::size_t characters = 0;
+  for (const unsigned char ch : value) {
+    if ((ch & 0xC0) != 0x80) {
+      ++characters;
+    }
+  }
+  return characters >= 6 && characters <= 24;
+}
+
+std::string normalize_acl_id(const std::string& value) {
+  std::string trimmed = trim_ascii(value);
+  if (trimmed.size() > 4) {
+    std::string prefix = trimmed.substr(0, 4);
+    for (char& ch : prefix) {
+      if (ch >= 'a' && ch <= 'z') {
+        ch = static_cast<char>(ch - 'a' + 'A');
+      }
+    }
+    if (prefix == "ACL-") {
+      trimmed = trimmed.substr(4);
+    }
+  }
+  std::string digits;
+  for (const char ch : trimmed) {
+    if (ch >= '0' && ch <= '9') {
+      digits.push_back(ch);
+    } else if (ch != '-' && ch != ' ') {
+      return trimmed;
+    }
+  }
+  return digits.empty() ? trimmed : digits;
+}
+
+bool valid_acl_id_format(const std::string& value) {
+  if (value.size() < 5 || value.size() > 12 || value[0] < '1' || value[0] > '9') {
+    return false;
+  }
+  for (const char ch : value) {
+    if (ch < '0' || ch > '9') {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool valid_acl_email(const std::string& value) {
+  if (value.size() < 3 || value.size() > 254) {
+    return false;
+  }
+  const std::size_t at = value.find('@');
+  if (at == std::string::npos || at == 0 || at + 1 >= value.size()) {
+    return false;
+  }
+  if (value.find('@', at + 1) != std::string::npos) {
+    return false;
+  }
+  const std::size_t dot = value.find('.', at + 1);
+  if (dot == std::string::npos || dot == at + 1 || dot + 1 >= value.size()) {
+    return false;
+  }
+  for (const unsigned char ch : value) {
+    if (ch <= 0x20 || ch >= 0x7f) {
+      return false;
+    }
+  }
+  return true;
+}
+
+std::optional<std::size_t> find_account_index(const nlohmann::json& state, const std::string& acl_id) {
+  if (!state.contains("accounts") || !state["accounts"].is_array()) {
+    return std::nullopt;
+  }
+  for (std::size_t index = 0; index < state["accounts"].size(); ++index) {
+    if (state["accounts"][index].is_object() && state["accounts"][index].value("id", "") == acl_id) {
+      return index;
+    }
+  }
+  return std::nullopt;
+}
+
+
+std::string acl_device_binding_material() {
+  static const std::string material = []() {
+    std::string parts = "acl-device-v1|";
+#ifdef _WIN32
+    const char* user = std::getenv("USERNAME");
+    const char* computer = std::getenv("COMPUTERNAME");
+    parts += user ? user : "";
+    parts += "|";
+    parts += computer ? computer : "";
+    parts += "|";
+    FILE* pipe = _popen("reg query \"HKLM\\SOFTWARE\\Microsoft\\Cryptography\" /v MachineGuid 2>NUL", "r");
+    if (pipe != nullptr) {
+      char buffer[512];
+      while (std::fgets(buffer, sizeof(buffer), pipe) != nullptr) {
+        std::string line(buffer);
+        const std::size_t pos = line.find("REG_SZ");
+        if (pos != std::string::npos) {
+          std::string value = trim_ascii(line.substr(pos + 6));
+          if (!value.empty()) {
+            parts += value;
+            break;
+          }
+        }
+      }
+      _pclose(pipe);
+    }
+#elif defined(__APPLE__)
+    const char* user = std::getenv("USER");
+    parts += user ? user : "";
+    parts += "|";
+    FILE* pipe = popen("/usr/sbin/ioreg -rd1 -c IOPlatformExpertDevice 2>/dev/null", "r");
+    if (pipe != nullptr) {
+      char buffer[1024];
+      while (std::fgets(buffer, sizeof(buffer), pipe) != nullptr) {
+        std::string line(buffer);
+        const std::size_t pos = line.find("\"IOPlatformUUID\"");
+        if (pos != std::string::npos) {
+          const std::size_t first_quote = line.find('"', pos + 16);
+          const std::size_t last_quote = first_quote == std::string::npos ? std::string::npos : line.find('"', first_quote + 1);
+          if (first_quote != std::string::npos && last_quote != std::string::npos) {
+            parts += line.substr(first_quote + 1, last_quote - first_quote - 1);
+            break;
+          }
+        }
+      }
+      pclose(pipe);
+    }
+#else
+    const char* user = std::getenv("USER");
+    parts += user ? user : "";
+    parts += "|";
+    for (const char* candidate : {"/etc/machine-id", "/var/lib/dbus/machine-id"}) {
+      std::ifstream input(candidate);
+      if (input) {
+        std::string line;
+        std::getline(input, line);
+        line = trim_ascii(line);
+        if (!line.empty()) {
+          parts += line;
+          break;
+        }
+      }
+    }
+#endif
+    return parts;
+  }();
+  return material;
+}
+
+std::array<std::uint8_t, 32> acl_session_key() {
+  static const std::array<std::uint8_t, 32> key =
+      sha256_bytes("acl-cloud-session-key-v1|" + acl_device_binding_material());
+  return key;
+}
+
+std::string acl_session_xor_stream(const std::string& input, const std::array<std::uint8_t, 32>& key,
+                                   const std::array<std::uint8_t, 16>& nonce) {
+  std::string output = input;
+  std::string key_text(key.begin(), key.end());
+  std::size_t offset = 0;
+  std::uint32_t counter = 0;
+  while (offset < output.size()) {
+    std::string material = key_text;
+    material.append(reinterpret_cast<const char*>(nonce.data()), nonce.size());
+    material.push_back(static_cast<char>((counter >> 24) & 0xFF));
+    material.push_back(static_cast<char>((counter >> 16) & 0xFF));
+    material.push_back(static_cast<char>((counter >> 8) & 0xFF));
+    material.push_back(static_cast<char>(counter & 0xFF));
+    material += "acl-session-stream";
+    const auto block = sha256_bytes(material);
+    for (std::size_t index = 0; index < block.size() && offset < output.size(); ++index, ++offset) {
+      output[offset] = static_cast<char>(static_cast<unsigned char>(output[offset]) ^ block[index]);
+    }
+    ++counter;
+  }
+  return output;
+}
+
+std::string acl_encrypt_session_secret(const std::string& plain) {
+  if (plain.empty()) {
+    return "";
+  }
+  const auto key = acl_session_key();
+  const std::string mac_key = "acl-session-mac|" + std::string(key.begin(), key.end());
+  std::array<std::uint8_t, 16> nonce{};
+  try {
+    std::random_device rd;
+    for (auto& byte : nonce) byte = static_cast<std::uint8_t>(rd());
+  } catch (...) {
+    const std::uint64_t ticks = static_cast<std::uint64_t>(
+        std::chrono::high_resolution_clock::now().time_since_epoch().count());
+    for (std::size_t i = 0; i < nonce.size(); ++i) nonce[i] = static_cast<std::uint8_t>((ticks >> ((i % 8) * 8)) & 0xFF);
+  }
+  std::string cipher = acl_session_xor_stream(plain, key, nonce);
+  std::string mac_material = mac_key;
+  mac_material.append(reinterpret_cast<const char*>(nonce.data()), nonce.size());
+  mac_material += cipher;
+  const auto tag = sha256_bytes(mac_material);
+  std::vector<std::uint8_t> blob;
+  blob.insert(blob.end(), nonce.begin(), nonce.end());
+  blob.insert(blob.end(), cipher.begin(), cipher.end());
+  blob.insert(blob.end(), tag.begin(), tag.end());
+  return "v1:" + base64_encode_std(blob.data(), blob.size());
+}
+
+std::string acl_decrypt_session_secret(const std::string& encoded) {
+  if (encoded.rfind("v1:", 0) != 0) {
+    return "";
+  }
+  std::vector<std::uint8_t> blob;
+  if (!base64_decode_std(encoded.substr(3), blob) || blob.size() < 16 + 32) {
+    return "";
+  }
+  const auto key = acl_session_key();
+  const std::string mac_key = "acl-session-mac|" + std::string(key.begin(), key.end());
+  std::array<std::uint8_t, 16> nonce{};
+  std::copy(blob.begin(), blob.begin() + 16, nonce.begin());
+  const std::string cipher(reinterpret_cast<const char*>(blob.data() + 16), blob.size() - 16 - 32);
+  std::string mac_material = mac_key;
+  mac_material.append(reinterpret_cast<const char*>(nonce.data()), nonce.size());
+  mac_material += cipher;
+  const auto expected = sha256_bytes(mac_material);
+  std::uint8_t diff = 0;
+  for (std::size_t i = 0; i < expected.size(); ++i) {
+    diff |= static_cast<std::uint8_t>(expected[i] ^ blob[blob.size() - 32 + i]);
+  }
+  if (diff != 0) {
+    return "";
+  }
+  return acl_session_xor_stream(cipher, key, nonce);
+}
+
+std::string session_token(const nlohmann::json& state) {
+  if (state.contains("session") && state["session"].is_object()) {
+    return state["session"].value("cookie", "");
+  }
+  return "";
+}
+
+std::string session_account_id(const nlohmann::json& state) {
+  if (state.contains("session") && state["session"].is_object()) {
+    const std::string id = state["session"].value("accountId", "");
+    if (!id.empty() && find_account_index(state, id).has_value()) {
+      return id;
+    }
+  }
+  return "";
+}
+
+nlohmann::json public_friend_account(const nlohmann::json& account) {
+  return {
+      {"aclId", account.value("id", "")},
+      {"username", account.value("username", "")},
+      {"email", account.value("email", "")},
+      {"avatar", account.value("avatar", "")},
+      {"twoFactorEnabled", account.value("twoFactorEnabled", false)},
+      {"role", account.value("role", "user")},
+      {"createdAt", account.value("createdAt", static_cast<long long>(0))},
+      {"microsoftLinked", account.value("microsoftLinked", false)},
+      {"microsoftId", account.value("microsoftId", "")},
+      {"microsoftName", account.value("microsoftName", "")},
+      {"microsoftAccounts",
+       account.contains("microsoftAccounts") && account["microsoftAccounts"].is_array()
+           ? account["microsoftAccounts"]
+           : nlohmann::json::array()},
+  };
+}
+
+nlohmann::json empty_activity_json() {
+  return {
+      {"running", false},
+      {"edition", "java"},
+      {"versionId", ""},
+      {"mcVersion", ""},
+      {"loader", "vanilla"},
+      {"loaderVersion", ""},
+      {"modCount", 0},
+      {"sessions", nlohmann::json::array()},
+  };
+}
+
+bool friendship_exists(const nlohmann::json& state, const std::string& left, const std::string& right) {
+  for (const auto& item : state["friendships"]) {
+    if (!item.is_object()) {
+      continue;
+    }
+    const std::string a = item.value("a", "");
+    const std::string b = item.value("b", "");
+    if ((a == left && b == right) || (a == right && b == left)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+nlohmann::json& meta_entry(nlohmann::json& state, const std::string& owner, const std::string& target) {
+  if (!state["meta"].contains(owner) || !state["meta"][owner].is_object()) {
+    state["meta"][owner] = nlohmann::json::object();
+  }
+  if (!state["meta"][owner].contains(target) || !state["meta"][owner][target].is_object()) {
+    state["meta"][owner][target] = {{"favorite", false}, {"note", ""}, {"addedAt", epoch_seconds_now()}};
+  }
+  return state["meta"][owner][target];
+}
+
+void mirror_presence_sessions(nlohmann::json& stored, const nlohmann::json& sessions, long long now) {
+  stored["sessions"] = sessions;
+  if (sessions.empty()) {
+    stored["running"] = false;
+    stored.erase("pid");
+    stored.erase("edition");
+    stored.erase("versionId");
+    stored.erase("mcVersion");
+    stored.erase("loader");
+    stored.erase("loaderVersion");
+    stored.erase("modCount");
+    stored.erase("startedAt");
+    if (stored.contains("lastSeenAt")) {
+      stored["lastSeenAt"] = now;
+    }
+    return;
+  }
+  const nlohmann::json first = sessions[0];
+  stored["running"] = true;
+  stored["edition"] = first.value("edition", "java");
+  stored["versionId"] = first.value("versionId", "");
+  stored["mcVersion"] = first.value("mcVersion", "");
+  stored["loader"] = first.value("loader", "vanilla");
+  stored["loaderVersion"] = first.value("loaderVersion", "");
+  stored["modCount"] = first.value("modCount", 0);
+  stored["pid"] = first.value("pid", static_cast<long long>(-1));
+  stored["startedAt"] = first.value("startedAt", static_cast<long long>(0));
+  stored["lastSeenAt"] = now;
+}
+
+nlohmann::json live_activity_sessions(nlohmann::json& state, const std::string& account_id) {
+  nlohmann::json sessions = nlohmann::json::array();
+  if (account_id.empty() || !state.contains("presence") || !state["presence"].is_object() ||
+      !state["presence"].contains(account_id) || !state["presence"][account_id].is_object()) {
+    return sessions;
+  }
+  nlohmann::json& stored = state["presence"][account_id];
+  if (stored.contains("sessions") && stored["sessions"].is_array()) {
+    for (const auto& raw : stored["sessions"]) {
+      if (!raw.is_object()) {
+        continue;
+      }
+      const long long pid = raw.value("pid", static_cast<long long>(-1));
+      if (pid <= 0 || !process_alive(pid)) {
+        continue;
+      }
+      nlohmann::json item = raw;
+      item["running"] = true;
+      item["edition"] = raw.value("edition", "java") == "bedrock" ? "bedrock" : "java";
+      sessions.push_back(item);
+    }
+  } else if (stored.value("running", false)) {
+    const long long pid = stored.value("pid", static_cast<long long>(-1));
+    if (pid > 0 && process_alive(pid)) {
+      sessions.push_back({
+          {"running", true},
+          {"edition", stored.value("edition", "java") == "bedrock" ? "bedrock" : "java"},
+          {"versionId", stored.value("versionId", "")},
+          {"mcVersion", stored.value("mcVersion", "")},
+          {"loader", stored.value("loader", "vanilla")},
+          {"loaderVersion", stored.value("loaderVersion", "")},
+          {"modCount", stored.value("modCount", 0)},
+          {"pid", pid},
+          {"startedAt", stored.value("startedAt", static_cast<long long>(0))},
+      });
+    }
+  }
+  const long long now = epoch_seconds_now();
+  for (auto& item : sessions) {
+    item["lastSeenAt"] = now;
+  }
+  mirror_presence_sessions(stored, sessions, now);
+  return sessions;
+}
+
+void sync_active_java_presence(AclCore* core, nlohmann::json& state) {
+  (void)core;
+  const std::string account_id = session_account_id(state);
+  if (!account_id.empty()) {
+    live_activity_sessions(state, account_id);
+  }
+}
+
+void append_presence_session(AclCore* core, const nlohmann::json& session) {
+  nlohmann::json state;
+  std::string message;
+  if (!load_friends_state(core, state, message)) {
+    return;
+  }
+  const std::string account_id = session_account_id(state);
+  if (account_id.empty() || !find_account_index(state, account_id).has_value()) {
+    return;
+  }
+  if (!state["presence"].contains(account_id) || !state["presence"][account_id].is_object()) {
+    state["presence"][account_id] = nlohmann::json::object();
+  }
+  nlohmann::json existing = live_activity_sessions(state, account_id);
+  nlohmann::json next = nlohmann::json::array();
+  const long long pid = session.value("pid", static_cast<long long>(-1));
+  for (const auto& item : existing) {
+    if (item.value("pid", static_cast<long long>(-1)) != pid) {
+      next.push_back(item);
+    }
+  }
+  next.push_back(session);
+  const long long now = epoch_seconds_now();
+  mirror_presence_sessions(state["presence"][account_id], next, now);
+  if (core != nullptr) {
+    core->activeJavaAccountId = account_id;
+  }
+  save_friends_state(core, state, message);
+}
+
+void record_java_launch_presence(AclCore* core, const std::string& version_id, long long pid, const JavaVersionProfile& profile) {
+  if (core == nullptr) {
+    return;
+  }
+  const long long now = epoch_seconds_now();
+  core->activeJavaPid = pid;
+  core->activeJavaVersion = version_id;
+  core->activeJavaMcVersion = profile.mcVersion;
+  core->activeJavaLoader = profile.loader;
+  core->activeJavaLoaderVersion = profile.loaderVersion;
+  core->activeJavaModCount = profile.modCount;
+  core->activeJavaStartedAt = now;
+  core->activeJavaAccountId.clear();
+  append_presence_session(core, {
+      {"running", true},
+      {"edition", "java"},
+      {"versionId", version_id},
+      {"mcVersion", profile.mcVersion},
+      {"loader", profile.loader},
+      {"loaderVersion", profile.loaderVersion},
+      {"modCount", profile.modCount},
+      {"pid", pid},
+      {"startedAt", now},
+      {"lastSeenAt", now},
+  });
+}
+
+void record_bedrock_launch_presence(AclCore* core, const std::string& version_id, long long pid) {
+  if (core == nullptr) {
+    return;
+  }
+  const long long now = epoch_seconds_now();
+  append_presence_session(core, {
+      {"running", true},
+      {"edition", "bedrock"},
+      {"versionId", version_id},
+      {"mcVersion", version_id},
+      {"loader", "vanilla"},
+      {"loaderVersion", ""},
+      {"modCount", 0},
+      {"pid", pid},
+      {"startedAt", now},
+      {"lastSeenAt", now},
+  });
+}
+
+nlohmann::json activity_for_account(AclCore* core, nlohmann::json& state, const std::string& account_id, bool& running) {
+  (void)core;
+  running = false;
+  nlohmann::json activity = empty_activity_json();
+  if (account_id.empty()) {
+    return activity;
+  }
+  nlohmann::json sessions = live_activity_sessions(state, account_id);
+  if (state.contains("remotePresence") && state["remotePresence"].is_object() &&
+      state["remotePresence"].contains(account_id) && state["remotePresence"][account_id].is_object()) {
+    const nlohmann::json& remote = state["remotePresence"][account_id];
+    if (remote.value("online", false) && remote.contains("sessions") && remote["sessions"].is_array()) {
+      for (const auto& raw : remote["sessions"]) {
+        if (!raw.is_object() || raw.value("versionId", "").empty()) {
+          continue;
+        }
+        bool duplicate = false;
+        for (const auto& existing : sessions) {
+          if (existing.value("edition", "java") == raw.value("edition", "java") &&
+              existing.value("versionId", "") == raw.value("versionId", "")) {
+            duplicate = true;
+            break;
+          }
+        }
+        if (!duplicate) {
+          nlohmann::json item = raw;
+          item["running"] = true;
+          item["edition"] = raw.value("edition", "java") == "bedrock" ? "bedrock" : "java";
+          if (!item.contains("pid")) {
+            item["pid"] = 0;
+          }
+          sessions.push_back(item);
+        }
+      }
+    }
+  }
+  if (sessions.empty()) {
+    return activity;
+  }
+  running = true;
+  const nlohmann::json first = sessions[0];
+  activity = {
+      {"running", true},
+      {"edition", first.value("edition", "java")},
+      {"versionId", first.value("versionId", "")},
+      {"mcVersion", first.value("mcVersion", "")},
+      {"loader", first.value("loader", "vanilla")},
+      {"loaderVersion", first.value("loaderVersion", "")},
+      {"modCount", first.value("modCount", 0)},
+      {"pid", first.value("pid", static_cast<long long>(-1))},
+      {"startedAt", first.value("startedAt", static_cast<long long>(0))},
+      {"sessions", sessions},
+  };
+  return activity;
+}
+
+void prune_friend_invites(nlohmann::json& state) {
+  const long long now = epoch_seconds_now();
+  nlohmann::json kept = nlohmann::json::array();
+  for (const auto& invite : state["invites"]) {
+    if (!invite.is_object() || invite.value("status", "") != "pending") {
+      continue;
+    }
+    if (invite.value("expiresAt", static_cast<long long>(0)) <= now) {
+      continue;
+    }
+    kept.push_back(invite);
+  }
+  state["invites"] = kept;
+}
+
+void prune_friend_join_requests(nlohmann::json& state) {
+  if (!state.contains("joinRequests") || !state["joinRequests"].is_array()) {
+    state["joinRequests"] = nlohmann::json::array();
+    return;
+  }
+  const long long now = epoch_seconds_now();
+  nlohmann::json kept = nlohmann::json::array();
+  for (const auto& item : state["joinRequests"]) {
+    if (!item.is_object()) {
+      continue;
+    }
+    const std::string status = item.value("status", "pending");
+    if (status == "pending") {
+      if (item.value("expiresAt", static_cast<long long>(0)) > now) {
+        kept.push_back(item);
+      }
+      continue;
+    }
+    const long long responded = item.value("respondedAt", now);
+    if (responded + 600 > now) {
+      kept.push_back(item);
+    }
+  }
+  state["joinRequests"] = kept;
+}
+
+nlohmann::json enrich_join_request(const nlohmann::json& state, const nlohmann::json& request) {
+  nlohmann::json output = request;
+  const std::string from_id = request.value("from", "");
+  const std::string to_id = request.value("to", "");
+  nlohmann::json from = {{"aclId", from_id}, {"username", "未知玩家"}, {"createdAt", 0}};
+  nlohmann::json to = {{"aclId", to_id}, {"username", "未知玩家"}, {"createdAt", 0}};
+  const auto from_index = find_account_index(state, from_id);
+  if (from_index.has_value()) {
+    from = public_friend_account(state["accounts"][*from_index]);
+  }
+  const auto to_index = find_account_index(state, to_id);
+  if (to_index.has_value()) {
+    to = public_friend_account(state["accounts"][*to_index]);
+  }
+  output["from"] = from;
+  output["to"] = to;
+  output["edition"] = request.value("edition", "java") == "bedrock" ? "bedrock" : "java";
+  output["loader"] = request.value("loader", "vanilla");
+  output["modCount"] = request.value("modCount", 0);
+  output["loaderFlexible"] =
+      request.value("loader", "vanilla") == "vanilla" && request.value("modCount", 0) == 0;
+  return output;
+}
+
+nlohmann::json enrich_invite(const nlohmann::json& state, const nlohmann::json& invite) {
+  nlohmann::json output = invite;
+  const std::string from_id = invite.value("from", "");
+  const std::string to_id = invite.value("to", "");
+  nlohmann::json from = {{"aclId", from_id}, {"username", "未知玩家"}};
+  nlohmann::json to = {{"aclId", to_id}, {"username", "未知玩家"}};
+  const auto from_index = find_account_index(state, from_id);
+  if (from_index.has_value()) {
+    from = public_friend_account(state["accounts"][*from_index]);
+  }
+  const auto to_index = find_account_index(state, to_id);
+  if (to_index.has_value()) {
+    to = public_friend_account(state["accounts"][*to_index]);
+  }
+  output["from"] = from;
+  output["to"] = to;
+  output.erase("status");
+  output["edition"] = invite.value("edition", "java") == "bedrock" ? "bedrock" : "java";
+  const std::string loader = invite.value("loader", "vanilla");
+  const int mod_count = invite.value("modCount", 0);
+  output["loaderFlexible"] = (loader == "vanilla" && mod_count == 0);
+  return output;
+}
+
+nlohmann::json friend_overview_json(AclCore* core, nlohmann::json& state) {
+  prune_friend_invites(state);
+  prune_friend_join_requests(state);
+  const std::string me = session_account_id(state);
+  nlohmann::json overview = {
+      {"account", nullptr},
+      {"activity", empty_activity_json()},
+      {"friends", nlohmann::json::array()},
+      {"incomingRequests", nlohmann::json::array()},
+      {"outgoingRequests", nlohmann::json::array()},
+      {"incomingInvites", nlohmann::json::array()},
+      {"outgoingInvites", nlohmann::json::array()},
+      {"incomingJoinRequests", nlohmann::json::array()},
+      {"outgoingJoinRequests", nlohmann::json::array()},
+      {"backend", {{"mode", session_token(state).empty() ? "local" : "cloud"}, {"configured", !session_token(state).empty()}}},
+  };
+  if (me.empty()) {
+    return overview;
+  }
+  sync_active_java_presence(core, state);
+  const auto me_index = find_account_index(state, me);
+  if (!me_index.has_value()) {
+    return overview;
+  }
+  nlohmann::json account_view = public_friend_account(state["accounts"][*me_index]);
+  account_view["online"] = true;
+  {
+    const AccountData active_microsoft = load_account(core);
+    const std::string bound_microsoft_id = state["accounts"][*me_index].value("microsoftId", "");
+    account_view["microsoftActive"] =
+        active_microsoft.linked && !bound_microsoft_id.empty() && active_microsoft.id == bound_microsoft_id;
+  }
+  overview["account"] = account_view;
+  bool own_running = false;
+  overview["activity"] = activity_for_account(core, state, me, own_running);
+  for (const auto& friendship : state["friendships"]) {
+    if (!friendship.is_object()) {
+      continue;
+    }
+    const std::string left = friendship.value("a", "");
+    const std::string right = friendship.value("b", "");
+    std::string other;
+    if (left == me) {
+      other = right;
+    } else if (right == me) {
+      other = left;
+    }
+    if (other.empty()) {
+      continue;
+    }
+    const auto other_index = find_account_index(state, other);
+    if (!other_index.has_value()) {
+      continue;
+    }
+    const nlohmann::json& other_account = state["accounts"][*other_index];
+    nlohmann::json& meta = meta_entry(state, me, other);
+    bool playing = false;
+    nlohmann::json activity = activity_for_account(core, state, other, playing);
+    bool remote_online = false;
+    if (state["remotePresence"].contains(other) && state["remotePresence"][other].is_object()) {
+      remote_online = state["remotePresence"][other].value("online", false);
+    }
+    const bool online = playing || remote_online || other == me;
+    long long last_seen = 0;
+    if (state["presence"].contains(other) && state["presence"][other].is_object()) {
+      last_seen = state["presence"][other].value("lastSeenAt", static_cast<long long>(0));
+    }
+    overview["friends"].push_back({
+        {"aclId", other},
+        {"username", other_account.value("username", "")},
+        {"avatar", other_account.value("avatar", "")},
+        {"online", online},
+        {"status", playing ? "playing" : (online ? "online" : "offline")},
+        {"activity", activity},
+        {"favorite", meta.value("favorite", false)},
+        {"note", meta.value("note", "")},
+        {"addedAt", meta.value("addedAt", static_cast<long long>(0))},
+        {"lastSeenAt", last_seen},
+    });
+  }
+  auto status_rank = [](const nlohmann::json& item) {
+    const std::string status = item.value("status", "offline");
+    if (status == "playing") {
+      return 0;
+    }
+    return status == "online" ? 1 : 2;
+  };
+  std::sort(overview["friends"].begin(), overview["friends"].end(), [&](const nlohmann::json& left, const nlohmann::json& right) {
+    const bool left_favorite = left.value("favorite", false);
+    const bool right_favorite = right.value("favorite", false);
+    if (left_favorite != right_favorite) {
+      return left_favorite;
+    }
+    const int left_rank = status_rank(left);
+    const int right_rank = status_rank(right);
+    if (left_rank != right_rank) {
+      return left_rank < right_rank;
+    }
+    return lowercase_ascii(left.value("username", "")) < lowercase_ascii(right.value("username", ""));
+  });
+  for (const auto& request : state["requests"]) {
+    if (!request.is_object() || request.value("status", "") != "pending") {
+      continue;
+    }
+    const std::string from_id = request.value("from", "");
+    const std::string to_id = request.value("to", "");
+    const bool incoming = to_id == me;
+    if (!incoming && from_id != me) {
+      continue;
+    }
+    const std::string other_id = incoming ? from_id : to_id;
+    const auto other_index = find_account_index(state, other_id);
+    if (!other_index.has_value()) {
+      continue;
+    }
+    const nlohmann::json other = public_friend_account(state["accounts"][*other_index]);
+    nlohmann::json entry = {
+        {"id", request.value("id", "")},
+        {"aclId", other_id},
+        {"username", other.value("username", "")},
+        {"createdAt", request.value("createdAt", static_cast<long long>(0))},
+    };
+    if (incoming) {
+      overview["incomingRequests"].push_back(entry);
+    } else {
+      overview["outgoingRequests"].push_back(entry);
+    }
+  }
+  for (const auto& invite : state["invites"]) {
+    if (!invite.is_object()) {
+      continue;
+    }
+    const std::string from_id = invite.value("from", "");
+    const std::string to_id = invite.value("to", "");
+    if (from_id != me && to_id != me) {
+      continue;
+    }
+    const nlohmann::json enriched = enrich_invite(state, invite);
+    if (to_id == me) {
+      overview["incomingInvites"].push_back(enriched);
+    } else {
+      overview["outgoingInvites"].push_back(enriched);
+    }
+  }
+  for (const auto& join_request : state["joinRequests"]) {
+    if (!join_request.is_object()) {
+      continue;
+    }
+    const std::string from_id = join_request.value("from", "");
+    const std::string to_id = join_request.value("to", "");
+    const std::string status = join_request.value("status", "pending");
+    if (to_id == me && status == "pending") {
+      overview["incomingJoinRequests"].push_back(enrich_join_request(state, join_request));
+    } else if (from_id == me) {
+      overview["outgoingJoinRequests"].push_back(enrich_join_request(state, join_request));
+    }
+  }
+  return overview;
+}
+
+nlohmann::json friend_overview_response(AclCore* core, nlohmann::json& state, const std::string& message = "") {
+  nlohmann::json overview = friend_overview_json(core, state);
+  if (!message.empty()) {
+    overview["message"] = message;
+  }
+  return overview;
+}
+
+struct CloudResponse {
+  long status = 0;
+  nlohmann::json payload = nlohmann::json::object();
+  std::string message;
+  std::string error_code;
+  nlohmann::json details = nullptr;
+};
+
+std::string cloud_api_base() {
+  const char* override_base = std::getenv("ACL_CLOUD_API_BASE");
+  std::string base = (override_base != nullptr && override_base[0] != '\0') ? override_base : "https://api.aclmc.com";
+  while (!base.empty() && base.back() == '/') {
+    base.pop_back();
+  }
+  return base;
+}
+
+std::string cloud_error_code_from(const nlohmann::json& payload) {
+  if (payload.is_object() && payload.contains("error") && payload["error"].is_object()) {
+    const auto& error = payload["error"];
+    if (error.contains("code") && error["code"].is_string()) {
+      return error["code"].get<std::string>();
+    }
+  }
+  return "";
+}
+
+std::string cloud_error_message(const nlohmann::json& payload, const std::string& fallback) {
+  if (payload.is_object() && payload.contains("error") && payload["error"].is_object()) {
+    const auto& error = payload["error"];
+    if (error.contains("message") && error["message"].is_string()) {
+      const std::string message = error["message"].get<std::string>();
+      if (!message.empty()) {
+        return message;
+      }
+    }
+  }
+  return fallback;
+}
+
+nlohmann::json cloud_error_details(const nlohmann::json& payload) {
+  if (payload.is_object() && payload.contains("error") && payload["error"].is_object()) {
+    const auto& error = payload["error"];
+    if (error.contains("details") && !error["details"].is_null()) {
+      return error["details"];
+    }
+  }
+  return nullptr;
+}
+
+std::string extract_session_cookie(const std::vector<std::string>& headers) {
+  for (const auto& line : headers) {
+    if (lowercase_ascii(line).rfind("set-cookie:", 0) != 0) {
+      continue;
+    }
+    std::string value = trim_ascii(line.substr(11));
+    const std::size_t semicolon = value.find(';');
+    if (semicolon != std::string::npos) {
+      value = trim_ascii(value.substr(0, semicolon));
+    }
+    if (value.rfind("__Host-acl_sid=", 0) == 0 || value.rfind("acl_sid=", 0) == 0) {
+      return value;
+    }
+  }
+  return "";
+}
+
+bool cloud_send_auth(const std::string& method, const std::string& path, const nlohmann::json& body, const std::string& cookie,
+                     const std::string& csrf_token, CloudResponse& response, AclResult& error,
+                     std::vector<std::string>* response_headers = nullptr) {
+  HttpResponse http_response;
+  std::string net_error;
+  const nlohmann::json payload = body.is_null() || (body.is_object() && body.empty() && method == "GET") ? nlohmann::json() : body;
+  // Account / lobby calls share the core command lock with local settings.
+  // Keep them short so a slow presence heartbeat can never freeze the UI for
+  // half a minute (it used to block config updates for 30-45 seconds).
+  if (!http_json_request_ex_timeout(method, cloud_api_base() + path, payload, cookie, csrf_token, response_headers,
+                                    http_response, net_error, 3, 8)) {
+    error = failure(kCloudUnavailable, "CLOUD_UNAVAILABLE", "无法连接 ACL 账号服务，请检查网络");
+    return false;
+  }
+  response.status = http_response.status;
+  response.error_code.clear();
+  response.details = nullptr;
+  if (http_response.body.empty()) {
+    response.payload = nlohmann::json::object();
+  } else {
+    response.payload = nlohmann::json::parse(http_response.body, nullptr, false);
+    if (response.payload.is_discarded()) {
+      response.payload = nlohmann::json::object();
+    }
+  }
+  response.error_code = cloud_error_code_from(response.payload);
+  response.message = cloud_error_message(response.payload, "账号服务请求失败");
+  response.details = cloud_error_details(response.payload);
+  return true;
+}
+
+bool cloud_send(const std::string& method, const std::string& path, const nlohmann::json& body, const std::string& cookie,
+                CloudResponse& response, AclResult& error) {
+  return cloud_send_auth(method, path, body, cookie, "", response, error, nullptr);
+}
+
+bool cloud_success(const CloudResponse& response) {
+  return response.status >= 200 && response.status < 300;
+}
+
+AclResult cloud_failure(const CloudResponse& response) {
+  if (response.status == 401) {
+    return failure(kFriendAuthFailed, "FRIEND_AUTH_FAILED", response.message);
+  }
+  if (response.status == 429) {
+    return failure(kCloudRateLimited, "CLOUD_RATE_LIMITED", response.message);
+  }
+  if (response.status >= 500) {
+    return failure(kCloudUnavailable, "CLOUD_UNAVAILABLE", response.message);
+  }
+  return failure(kCloudRejected, "CLOUD_REQUEST_FAILED", response.message);
+}
+
+std::string json_id_string(const nlohmann::json& value) {
+  if (value.is_string()) {
+    return value.get<std::string>();
+  }
+  if (value.is_number_integer()) {
+    return std::to_string(value.get<long long>());
+  }
+  if (value.is_number_unsigned()) {
+    return std::to_string(value.get<unsigned long long>());
+  }
+  return "";
+}
+
+std::string upsert_cloud_account(nlohmann::json& state, const nlohmann::json& user) {
+  if (!user.is_object()) {
+    return "";
+  }
+  std::string acl_id;
+  if (user.contains("acl_id")) {
+    acl_id = normalize_acl_id(json_id_string(user["acl_id"]));
+  }
+  if (!valid_acl_id_format(acl_id) && user.contains("id")) {
+    const std::string fallback = normalize_acl_id(json_id_string(user["id"]));
+    if (valid_acl_id_format(fallback)) {
+      acl_id = fallback;
+    }
+  }
+  if (!valid_acl_id_format(acl_id)) {
+    return "";
+  }
+  auto index = find_account_index(state, acl_id);
+  if (!index.has_value()) {
+    state["accounts"].push_back({{"id", acl_id}, {"createdAt", epoch_seconds_now()}});
+    index = state["accounts"].size() - 1;
+  }
+  nlohmann::json& account = state["accounts"][*index];
+  account["id"] = acl_id;
+  if (user.contains("username") && user["username"].is_string()) {
+    account["username"] = user["username"];
+  }
+  if (user.contains("email") && user["email"].is_string()) {
+    account["email"] = user["email"];
+  }
+  if (user.contains("avatar")) {
+    account["avatar"] = user["avatar"].is_string() ? user["avatar"].get<std::string>() : std::string();
+  }
+  if (user.contains("two_factor_enabled") && user["two_factor_enabled"].is_boolean()) {
+    account["twoFactorEnabled"] = user["two_factor_enabled"];
+  }
+  if (user.contains("role") && user["role"].is_string()) {
+    account["role"] = user["role"];
+  }
+  if (user.contains("microsoft_linked") && user["microsoft_linked"].is_boolean()) {
+    const bool linked = user["microsoft_linked"].get<bool>();
+    account["microsoftLinked"] = linked;
+    if (!linked) {
+      account["microsoftId"] = "";
+      account["microsoftName"] = "";
+    }
+  }
+  if (user.contains("microsoft_name") && user["microsoft_name"].is_string()) {
+    account["microsoftName"] = user["microsoft_name"];
+  }
+  account.erase("passwordHash");
+  account.erase("passwordSalt");
+  account["updatedAt"] = epoch_seconds_now();
+  return acl_id;
+}
+
+bool store_cloud_session(nlohmann::json& state, const nlohmann::json& payload, const std::string& cookie) {
+  if (cookie.empty() || !payload.contains("user") || !payload["user"].is_object()) {
+    return false;
+  }
+  const std::string acl_id = upsert_cloud_account(state, payload["user"]);
+  if (acl_id.empty()) {
+    return false;
+  }
+  state["session"]["cookie"] = cookie;
+  state["session"]["csrfToken"] = payload.value("csrf_token", "");
+  state["session"]["cookieEnc"] = "";
+  state["session"]["csrfTokenEnc"] = "";
+  state["session"]["accountId"] = acl_id;
+  return true;
+}
+
+void clear_cloud_session(nlohmann::json& state) {
+  state["session"]["cookie"] = "";
+  state["session"]["csrfToken"] = "";
+  state["session"]["cookieEnc"] = "";
+  state["session"]["csrfTokenEnc"] = "";
+  state["session"]["accountId"] = "";
+}
+
+bool require_cloud_session(const nlohmann::json& state, std::string& token, AclResult& error) {
+  token = session_token(state);
+  if (token.empty() || session_account_id(state).empty()) {
+    error = failure(kFriendNotLoggedIn, "FRIEND_NOT_LOGGED_IN", "请先登录 ACL 账户");
+    return false;
+  }
+  return true;
+}
+
+
+bool json_array_has_string(const nlohmann::json& array, const std::string& value) {
+  if (!array.is_array()) return false;
+  for (const auto& item : array) {
+    if (item.is_string() && item.get<std::string>() == value) return true;
+  }
+  return false;
+}
+
+void json_array_add_string(nlohmann::json& array, const std::string& value) {
+  if (!array.is_array()) array = nlohmann::json::array();
+  if (!json_array_has_string(array, value)) array.push_back(value);
+}
+
+void json_array_remove_string(nlohmann::json& array, const std::string& value) {
+  if (!array.is_array()) return;
+  nlohmann::json kept = nlohmann::json::array();
+  for (const auto& item : array) {
+    if (!(item.is_string() && item.get<std::string>() == value)) kept.push_back(item);
+  }
+  array = std::move(kept);
+}
+
+void ensure_microsoft_state_fields(nlohmann::json& account) {
+  if (!account.is_object()) return;
+  if (!account.contains("microsoftAccounts") || !account["microsoftAccounts"].is_array()) {
+    account["microsoftAccounts"] = nlohmann::json::array();
+  }
+  if (!account.contains("pendingMicrosoftAdds") || !account["pendingMicrosoftAdds"].is_array()) {
+    account["pendingMicrosoftAdds"] = nlohmann::json::array();
+  }
+  if (!account.contains("pendingMicrosoftUnbinds") || !account["pendingMicrosoftUnbinds"].is_array()) {
+    account["pendingMicrosoftUnbinds"] = nlohmann::json::array();
+  }
+}
+
+void queue_microsoft_account_for_sync(const AclCore* core, const std::string& microsoft_id) {
+  if (core == nullptr || microsoft_id.empty()) return;
+  nlohmann::json state;
+  std::string message;
+  if (!load_friends_state(core, state, message)) return;
+  const std::string acl_id = session_account_id(state);
+  if (acl_id.empty()) return;
+  const auto index = find_account_index(state, acl_id);
+  if (!index.has_value()) return;
+  nlohmann::json& account = state["accounts"][*index];
+  ensure_microsoft_state_fields(account);
+  for (const auto& item : account["microsoftAccounts"]) {
+    if (item.is_object() && item.value("id", "") == microsoft_id) return;
+  }
+  json_array_remove_string(account["pendingMicrosoftUnbinds"], microsoft_id);
+  json_array_add_string(account["pendingMicrosoftAdds"], microsoft_id);
+  save_friends_state(core, state, message);
+}
+
+bool microsoft_account_bound_in_state(const nlohmann::json& account, const std::string& microsoft_id) {
+  if (!account.is_object() || !account.contains("microsoftAccounts") || !account["microsoftAccounts"].is_array()) return false;
+  for (const auto& item : account["microsoftAccounts"]) {
+    if (item.is_object() && item.value("id", "") == microsoft_id) return true;
+  }
+  return false;
+}
+
+[[maybe_unused]] void refresh_friend_microsoft_meta(nlohmann::json& state, const std::string& acl_id, const std::vector<AccountData>& saved, const AccountData& active) {
+  const auto index = find_account_index(state, acl_id);
+  if (!index.has_value()) return;
+  nlohmann::json& account = state["accounts"][*index];
+  ensure_microsoft_state_fields(account);
+  account["microsoftLinked"] = !saved.empty();
+  if (saved.empty()) {
+    account["microsoftId"] = "";
+    account["microsoftName"] = "";
+  } else {
+    const AccountData* chosen = &saved.front();
+    if (active.linked) {
+      for (const auto& item : saved) {
+        if (item.id == active.id) { chosen = &item; break; }
+      }
+    }
+    account["microsoftId"] = chosen->id;
+    account["microsoftName"] = chosen->name;
+  }
+}
+
+bool flush_pending_microsoft_unbinds(nlohmann::json& state, const std::string& token, const std::string& csrf,
+                                     std::string& message) {
+  const std::string acl_id = session_account_id(state);
+  const auto index = find_account_index(state, acl_id);
+  if (!index.has_value()) return true;
+  nlohmann::json& account = state["accounts"][*index];
+  ensure_microsoft_state_fields(account);
+  if (!account["pendingMicrosoftUnbinds"].empty()) {
+    nlohmann::json kept = nlohmann::json::array();
+    for (const auto& entry : account["pendingMicrosoftUnbinds"]) {
+      if (!entry.is_string()) continue;
+      const std::string id = entry.get<std::string>();
+      CloudResponse response;
+      AclResult error{};
+      const bool sent = cloud_send_auth("DELETE", "/api/v1/me/microsoft-accounts/" + url_encode(id), nlohmann::json(),
+                                        token, csrf, response, error);
+      if (!sent) {
+        message = "无法连接 ACL 账号服务，请检查网络";
+        account["pendingMicrosoftUnbinds"] = kept;
+        return false;
+      }
+      if (response.status == 204 || response.status == 200 || response.status == 404) {
+        continue;
+      }
+      if (response.status == 401 || response.status == 403) {
+        message = response.message.empty() ? "ACL 账户登录状态已失效" : response.message;
+        account["pendingMicrosoftUnbinds"] = kept;
+        return false;
+      }
+      message = cloud_error_message(response.payload, "解除微软账号绑定失败");
+      account["pendingMicrosoftUnbinds"] = kept;
+      return false;
+    }
+    account["pendingMicrosoftUnbinds"] = nlohmann::json::array();
+  }
+  return true;
+}
+
+bool sync_microsoft_accounts_cloud(AclCore* core, std::string& message, bool bind_local) {
+  if (core == nullptr) {
+    message = "core is not initialized";
+    return false;
+  }
+  nlohmann::json state;
+  if (!load_friends_state(core, state, message)) return false;
+  std::string token;
+  AclResult session_error{};
+  if (!require_cloud_session(state, token, session_error)) {
+    message = "请先登录 ACL 账户";
+    return false;
+  }
+  const std::string acl_id = session_account_id(state);
+  const auto index = find_account_index(state, acl_id);
+  if (!index.has_value()) {
+    message = "ACL 账户数据无效";
+    return false;
+  }
+  nlohmann::json& account_state = state["accounts"][*index];
+  ensure_microsoft_state_fields(account_state);
+  const std::string csrf = state["session"].value("csrfToken", "");
+  const std::vector<AccountData> local_saved = load_saved_accounts(core);
+  const AccountData active = load_account(core);
+
+  if (bind_local) {
+    for (const auto& item : local_saved) {
+      if (!item.linked) continue;
+      if (microsoft_account_bound_in_state(account_state, item.id)) continue;
+      json_array_remove_string(account_state["pendingMicrosoftUnbinds"], item.id);
+      json_array_add_string(account_state["pendingMicrosoftAdds"], item.id);
+    }
+  }
+
+  if (!flush_pending_microsoft_unbinds(state, token, csrf, message)) {
+    save_friends_state(core, state, message);
+    return false;
+  }
+
+  std::map<std::string, AccountData> local_by_id;
+  for (const auto& item : local_saved) {
+    if (item.linked) local_by_id[item.id] = item;
+  }
+  nlohmann::json adds = nlohmann::json::array();
+  nlohmann::json updates = nlohmann::json::array();
+  std::set<std::string> bound_ids;
+  for (const auto& item : account_state["microsoftAccounts"]) {
+    if (item.is_object() && !item.value("id", "").empty()) bound_ids.insert(item.value("id", ""));
+  }
+  for (const auto& entry : account_state["pendingMicrosoftAdds"]) {
+    if (!entry.is_string()) continue;
+    const std::string id = entry.get<std::string>();
+    if (bound_ids.count(id) != 0) continue;
+    auto it = local_by_id.find(id);
+    if (it == local_by_id.end()) continue;
+    adds.push_back(account_to_json_value(it->second));
+  }
+  for (const auto& id : bound_ids) {
+    auto it = local_by_id.find(id);
+    if (it == local_by_id.end()) continue;
+    updates.push_back(account_to_json_value(it->second));
+  }
+
+  CloudResponse response;
+  AclResult error{};
+  nlohmann::json body = {{"adds", adds}, {"updates", updates}};
+  const bool sent = cloud_send_auth("POST", "/api/v1/me/microsoft-accounts/sync", body, token, csrf, response, error);
+  if (!sent) {
+    message = "无法连接 ACL 账号服务，请检查网络";
+    save_friends_state(core, state, message);
+    return false;
+  }
+  if (!cloud_success(response)) {
+    message = response.message.empty() ? cloud_error_message(response.payload, "同步微软账号失败") : response.message;
+    const std::string code = cloud_error_code_from(response.payload);
+    if (!code.empty()) {
+      message = cloud_error_message(response.payload, message);
+    }
+    save_friends_state(core, state, message);
+    return false;
+  }
+
+  const nlohmann::json items = response.payload.contains("items") && response.payload["items"].is_array()
+                                   ? response.payload["items"]
+                                   : nlohmann::json::array();
+  nlohmann::json normalized_items = nlohmann::json::array();
+  for (const auto& item : items) {
+    if (!item.is_object()) continue;
+    const std::string id = item.value("id", item.value("microsoft_id", ""));
+    if (id.empty()) continue;
+    normalized_items.push_back({
+        {"id", id},
+        {"name", item.value("name", "")},
+        {"xuid", item.value("xuid", "")},
+        {"boundAt", item.value("bound_at", "")},
+        {"updatedAt", item.value("updated_at", "")},
+        {"lastSyncedAt", item.value("last_synced_at", "")},
+    });
+  }
+  account_state["microsoftAccounts"] = normalized_items;
+  account_state["pendingMicrosoftAdds"] = nlohmann::json::array();
+  account_state.erase("microsoftBoundAt");
+
+  std::vector<AccountData> merged = local_saved;
+  if (response.payload.contains("accounts") && response.payload["accounts"].is_array()) {
+    for (const auto& entry : response.payload["accounts"]) {
+      if (!entry.is_object() || !entry.contains("account") || !entry["account"].is_object()) continue;
+      AccountData cloud_account = account_from_json_value(entry["account"]);
+      if (!cloud_account.linked) continue;
+      bool replaced = false;
+      for (auto& existing : merged) {
+        if (existing.id == cloud_account.id) {
+          existing = cloud_account;
+          replaced = true;
+          break;
+        }
+      }
+      if (!replaced) {
+        merged.push_back(cloud_account);
+      }
+    }
+  }
+  if (merged.size() > 10) {
+    merged.resize(10);
+  }
+  AccountData next_active;
+  if (active.linked) {
+    for (const auto& item : merged) {
+      if (item.id == active.id) { next_active = item; break; }
+    }
+  }
+  if (!next_active.linked && !normalized_items.empty()) {
+    const std::string preferred_id = normalized_items.front().value("id", "");
+    for (const auto& item : merged) {
+      if (item.id == preferred_id) { next_active = item; break; }
+    }
+    if (!next_active.linked && !merged.empty()) next_active = merged.front();
+  }
+  if (!next_active.linked && !merged.empty() && active.linked == false) {
+    next_active = merged.front();
+  }
+  std::string write_error;
+  if (!write_accounts_file(core, next_active, merged, write_error)) {
+    message = write_error.empty() ? "无法保存微软账号" : write_error;
+    return false;
+  }
+  // Keep the friend profile summary in sync with the restored active account.
+  if (!normalized_items.empty()) {
+    account_state["microsoftLinked"] = true;
+    const AccountData current = load_account(core);
+    std::string bound_active_id;
+    std::string bound_active_name;
+    if (current.linked && microsoft_account_bound_in_state(account_state, current.id)) {
+      bound_active_id = current.id;
+      bound_active_name = current.name;
+    } else {
+      bound_active_id = normalized_items.front().value("id", "");
+      bound_active_name = normalized_items.front().value("name", "");
+    }
+    account_state["microsoftId"] = bound_active_id;
+    account_state["microsoftName"] = bound_active_name;
+  } else {
+    account_state["microsoftLinked"] = false;
+    account_state["microsoftId"] = "";
+    account_state["microsoftName"] = "";
+  }
+  if (!save_friends_state(core, state, message)) return false;
+  return true;
+}
+
+bool unbind_microsoft_account_cloud(AclCore* core, const std::string& microsoft_id, std::string& message) {
+  if (core == nullptr || microsoft_id.empty()) {
+    message = "微软账号标识无效";
+    return false;
+  }
+  nlohmann::json state;
+  if (!load_friends_state(core, state, message)) return false;
+  const std::string acl_id = session_account_id(state);
+  const auto index = acl_id.empty() ? std::optional<std::size_t>() : find_account_index(state, acl_id);
+  if (!index.has_value()) {
+    message = "请先登录 ACL 账户";
+    return false;
+  }
+  nlohmann::json& account_state = state["accounts"][*index];
+  ensure_microsoft_state_fields(account_state);
+  json_array_remove_string(account_state["pendingMicrosoftAdds"], microsoft_id);
+  nlohmann::json kept = nlohmann::json::array();
+  for (const auto& item : account_state["microsoftAccounts"]) {
+    if (item.is_object() && item.value("id", "") == microsoft_id) continue;
+    kept.push_back(item);
+  }
+  account_state["microsoftAccounts"] = kept;
+  if (kept.empty()) {
+    account_state["microsoftLinked"] = false;
+    account_state["microsoftId"] = "";
+    account_state["microsoftName"] = "";
+  } else {
+    account_state["microsoftLinked"] = true;
+    account_state["microsoftId"] = kept.front().value("id", "");
+    account_state["microsoftName"] = kept.front().value("name", "");
+  }
+
+  std::string token;
+  AclResult session_error{};
+  if (!require_cloud_session(state, token, session_error)) {
+    json_array_add_string(account_state["pendingMicrosoftUnbinds"], microsoft_id);
+    save_friends_state(core, state, message);
+    message = "已在本机解绑，登录 ACL 账户后会自动同步";
+    return true;
+  }
+  const std::string csrf = state["session"].value("csrfToken", "");
+  CloudResponse response;
+  AclResult error{};
+  const bool sent = cloud_send_auth("DELETE", "/api/v1/me/microsoft-accounts/" + url_encode(microsoft_id), nlohmann::json(),
+                                    token, csrf, response, error);
+  if (sent && (response.status == 204 || response.status == 200 || response.status == 404)) {
+    save_friends_state(core, state, message);
+    message = "已解除微软账号绑定";
+    return true;
+  }
+  json_array_add_string(account_state["pendingMicrosoftUnbinds"], microsoft_id);
+  save_friends_state(core, state, message);
+  message = "已在本机解绑，联网后会自动同步到云端";
+  return true;
+}
+
+bool finish_acl_login_microsoft_sync(AclCore* core, nlohmann::json& state, std::string& message) {
+  const std::string acl_id = session_account_id(state);
+  const bool legacy_restored = restore_linked_microsoft_account(core, acl_id);
+  nlohmann::json saved_state = state;
+  if (!save_friends_state(core, saved_state, message)) return false;
+  std::string sync_message;
+  if (sync_microsoft_accounts_cloud(core, sync_message, legacy_restored)) {
+    if (legacy_restored) remove_linked_microsoft_account(core, acl_id);
+    nlohmann::json refreshed;
+    if (load_friends_state(core, refreshed, sync_message)) {
+      state = std::move(refreshed);
+    }
+  }
+  return true;
+}
+
+void sync_microsoft_accounts_after_save(const AclCore* core) {
+  if (core == nullptr) return;
+  nlohmann::json state;
+  std::string message;
+  if (!load_friends_state(core, state, message)) return;
+  if (session_account_id(state).empty()) return;
+  sync_microsoft_accounts_cloud(const_cast<AclCore*>(core), message, false);
+}
+
+nlohmann::json normalize_cloud_social_entry(nlohmann::json& state, const nlohmann::json& entry) {
+  if (!entry.is_object()) {
+    return nlohmann::json();
+  }
+  std::string from_id;
+  std::string to_id;
+  if (entry.contains("from") && entry["from"].is_object()) {
+    from_id = upsert_cloud_account(state, entry["from"]);
+  } else if (entry.contains("from")) {
+    from_id = normalize_acl_id(json_id_string(entry["from"]));
+  }
+  if (entry.contains("to") && entry["to"].is_object()) {
+    to_id = upsert_cloud_account(state, entry["to"]);
+  } else if (entry.contains("to")) {
+    to_id = normalize_acl_id(json_id_string(entry["to"]));
+  }
+  if (!valid_acl_id_format(from_id) || !valid_acl_id_format(to_id)) {
+    return nlohmann::json();
+  }
+  std::string id = entry.value("id", "");
+  if (id.empty()) {
+    return nlohmann::json();
+  }
+  const std::string status = entry.value("status", "pending");
+  return nlohmann::json{
+      {"id", id},
+      {"from", from_id},
+      {"to", to_id},
+      {"edition", entry.value("edition", "java") == "bedrock" ? "bedrock" : "java"},
+      {"versionId", entry.value("versionId", "")},
+      {"mcVersion", entry.value("mcVersion", entry.value("versionId", ""))},
+      {"loader", entry.value("loader", "vanilla")},
+      {"loaderVersion", entry.value("loaderVersion", "")},
+      {"modCount", entry.value("modCount", 0)},
+      {"room", entry.value("room", "")},
+      {"createdAt", entry.value("createdAt", static_cast<long long>(0))},
+      {"expiresAt", entry.value("expiresAt", static_cast<long long>(0))},
+      {"respondedAt", entry.value("respondedAt", static_cast<long long>(0))},
+      {"status", status == "approved" || status == "rejected" ? status : "pending"},
+  };
+}
+
+bool cloud_sync_friends(AclCore* core, nlohmann::json& state, const std::string& token, long& status, std::string& message) {
+  const std::string me = session_account_id(state);
+  sync_active_java_presence(core, state);
+  nlohmann::json local_sessions = nlohmann::json::array();
+  if (!me.empty()) {
+    for (const auto& live : live_activity_sessions(state, me)) {
+      if (!live.is_object()) {
+        continue;
+      }
+      const std::string version_id = live.value("versionId", "");
+      if (version_id.empty()) {
+        continue;
+      }
+      nlohmann::json item = {
+          {"edition", live.value("edition", "java") == "bedrock" ? "bedrock" : "java"},
+          {"versionId", version_id},
+          {"mcVersion", live.value("mcVersion", version_id)},
+          {"loader", live.value("loader", "vanilla")},
+          {"loaderVersion", live.value("loaderVersion", "")},
+          {"modCount", live.value("modCount", 0)},
+          {"startedAt", live.value("startedAt", static_cast<long long>(0))},
+      };
+      local_sessions.push_back(item);
+    }
+  }
+  CloudResponse response;
+  AclResult error{};
+  const bool sent_presence = cloud_send(
+      "POST",
+      "/api/v1/friends/presence",
+      nlohmann::json{{"sessions", local_sessions}},
+      token,
+      response,
+      error);
+  if (!sent_presence) {
+    status = 0;
+    message = "无法连接 ACL 账号服务，请检查网络";
+    return false;
+  }
+  if (response.status == 404 || response.status == 405) {
+    response = CloudResponse{};
+    error = AclResult{};
+    if (!cloud_send("GET", "/api/v1/friends", nlohmann::json(), token, response, error)) {
+      status = 0;
+      message = "无法连接 ACL 账号服务，请检查网络";
+      return false;
+    }
+  }
+  status = response.status;
+  if (!cloud_success(response)) {
+    message = response.message;
+    return false;
+  }
+  if (me.empty()) {
+    return true;
+  }
+  nlohmann::json friendships = nlohmann::json::array();
+  nlohmann::json requests = nlohmann::json::array();
+  if (!state.contains("remotePresence") || !state["remotePresence"].is_object()) {
+    state["remotePresence"] = nlohmann::json::object();
+  }
+  if (!state.contains("presence") || !state["presence"].is_object()) {
+    state["presence"] = nlohmann::json::object();
+  }
+  auto append_friendship = [&](const std::string& other) {
+    for (const auto& item : friendships) {
+      if (item.is_object() && item.value("b", "") == other) {
+        return;
+      }
+    }
+    friendships.push_back({{"a", me}, {"b", other}, {"createdAt", epoch_seconds_now()}});
+  };
+  if (response.payload.contains("friends") && response.payload["friends"].is_array()) {
+    for (const auto& entry : response.payload["friends"]) {
+      if (!entry.is_object()) {
+        continue;
+      }
+      const std::string other = upsert_cloud_account(state, entry);
+      if (other.empty() || other == me) {
+        continue;
+      }
+      append_friendship(other);
+      nlohmann::json& meta = meta_entry(state, me, other);
+      if (entry.contains("note") && entry["note"].is_string()) {
+        meta["note"] = entry["note"];
+      }
+      if (entry.contains("online") && entry["online"].is_boolean()) {
+        nlohmann::json& remote = state["remotePresence"][other];
+        if (!remote.is_object()) {
+          remote = nlohmann::json::object();
+        }
+        const bool online = entry["online"].get<bool>();
+        remote["online"] = online;
+        remote["status"] = entry.value("status", online ? "online" : "offline");
+        long long last_seen = 0;
+        if (entry.contains("last_seen_at")) {
+          if (entry["last_seen_at"].is_number_integer()) {
+            last_seen = entry["last_seen_at"].get<long long>();
+          } else if (entry["last_seen_at"].is_string()) {
+            try {
+              last_seen = std::stoll(entry["last_seen_at"].get<std::string>());
+            } catch (...) {
+              last_seen = 0;
+            }
+          }
+        }
+        if (last_seen > 0) {
+          remote["lastSeenAt"] = last_seen;
+          if (!state["presence"].contains(other) || !state["presence"][other].is_object()) {
+            state["presence"][other] = nlohmann::json::object();
+          }
+          const long long existing_seen = state["presence"][other].value("lastSeenAt", static_cast<long long>(0));
+          if (last_seen > existing_seen) {
+            state["presence"][other]["lastSeenAt"] = last_seen;
+          }
+        }
+        nlohmann::json remote_sessions = nlohmann::json::array();
+        if (online && entry.contains("activity") && entry["activity"].is_object()) {
+          const auto& activity = entry["activity"];
+          auto append_session = [&](const nlohmann::json& raw) {
+            if (!raw.is_object()) {
+              return;
+            }
+            const std::string version_id = raw.value("versionId", raw.value("mcVersion", ""));
+            if (version_id.empty()) {
+              return;
+            }
+            remote_sessions.push_back({
+                {"running", true},
+                {"edition", raw.value("edition", "java") == "bedrock" ? "bedrock" : "java"},
+                {"versionId", version_id},
+                {"mcVersion", raw.value("mcVersion", version_id)},
+                {"loader", raw.value("loader", "vanilla")},
+                {"loaderVersion", raw.value("loaderVersion", "")},
+                {"modCount", raw.value("modCount", 0)},
+                {"startedAt", raw.value("startedAt", static_cast<long long>(0))},
+                {"lastSeenAt", last_seen > 0 ? last_seen : epoch_seconds_now()},
+            });
+          };
+          if (activity.contains("sessions") && activity["sessions"].is_array()) {
+            for (const auto& raw : activity["sessions"]) {
+              append_session(raw);
+            }
+          } else if (activity.value("running", false)) {
+            append_session(activity);
+          }
+        }
+        remote["sessions"] = remote_sessions;
+      }
+    }
+  }
+  if (response.payload.contains("incoming_requests") && response.payload["incoming_requests"].is_array()) {
+    for (const auto& entry : response.payload["incoming_requests"]) {
+      const std::string other = upsert_cloud_account(state, entry);
+      if (other.empty() || other == me) {
+        continue;
+      }
+      requests.push_back({{"id", other}, {"from", other}, {"to", me}, {"status", "pending"}, {"createdAt", epoch_seconds_now()}});
+    }
+  }
+  if (response.payload.contains("outgoing_requests") && response.payload["outgoing_requests"].is_array()) {
+    for (const auto& entry : response.payload["outgoing_requests"]) {
+      const std::string other = upsert_cloud_account(state, entry);
+      if (other.empty() || other == me) {
+        continue;
+      }
+      requests.push_back({{"id", other}, {"from", me}, {"to", other}, {"status", "pending"}, {"createdAt", epoch_seconds_now()}});
+    }
+  }
+  state["friendships"] = friendships;
+  state["requests"] = requests;
+  // 好友联机邀请与加入申请以云端为准，避免单机本地状态造成跨设备收不到。
+  nlohmann::json cloud_invites = nlohmann::json::array();
+  auto append_invites = [&](const char* key) {
+    if (!response.payload.contains(key) || !response.payload[key].is_array()) {
+      return;
+    }
+    for (const auto& entry : response.payload[key]) {
+      nlohmann::json item = normalize_cloud_social_entry(state, entry);
+      if (!item.is_object()) {
+        continue;
+      }
+      bool duplicate = false;
+      for (const auto& existing : cloud_invites) {
+        if (existing.value("id", "") == item.value("id", "")) {
+          duplicate = true;
+          break;
+        }
+      }
+      if (!duplicate) {
+        item["status"] = "pending";
+        cloud_invites.push_back(item);
+      }
+    }
+  };
+  append_invites("incoming_invites");
+  append_invites("outgoing_invites");
+  state["invites"] = cloud_invites;
+  nlohmann::json cloud_join_requests = nlohmann::json::array();
+  auto append_join_requests = [&](const char* key) {
+    if (!response.payload.contains(key) || !response.payload[key].is_array()) {
+      return;
+    }
+    for (const auto& entry : response.payload[key]) {
+      nlohmann::json item = normalize_cloud_social_entry(state, entry);
+      if (!item.is_object()) {
+        continue;
+      }
+      bool duplicate = false;
+      for (const auto& existing : cloud_join_requests) {
+        if (existing.value("id", "") == item.value("id", "")) {
+          duplicate = true;
+          break;
+        }
+      }
+      if (!duplicate) {
+        cloud_join_requests.push_back(item);
+      }
+    }
+  };
+  append_join_requests("incoming_join_requests");
+  append_join_requests("outgoing_join_requests");
+  state["joinRequests"] = cloud_join_requests;
+  return true;
+}
+
+bool read_acl_id_argument(const nlohmann::json& request, std::string& acl_id, AclResult& error) {
+  if (!request.contains("aclId") || !request["aclId"].is_string()) {
+    error = failure(kInvalidArgument, "INVALID_ARGUMENT", "aclId must be a string");
+    return false;
+  }
+  acl_id = normalize_acl_id(request["aclId"].get<std::string>());
+  if (!valid_acl_id_format(acl_id)) {
+    error = failure(kInvalidArgument, "INVALID_ARGUMENT", "ACL ID 格式不正确");
+    return false;
+  }
+  return true;
+}
+
+std::optional<nlohmann::json> current_account(const nlohmann::json& state, std::string& account_id) {
+  account_id = session_account_id(state);
+  if (account_id.empty()) {
+    return std::nullopt;
+  }
+  const auto index = find_account_index(state, account_id);
+  if (!index.has_value()) {
+    return std::nullopt;
+  }
+  return state["accounts"][*index];
+}
+
+bool valid_friend_note(const std::string& value) {
+  return value.size() <= 120 && !has_control_characters(value);
 }
 
 }
@@ -12913,6 +17037,13 @@ AclCore* acl_core_create(const char* options_json) {
 }
 
 void acl_core_destroy(AclCore* core) {
+  if (core == nullptr) {
+    return;
+  }
+  if (core->bedrockTunnelPid > 0) {
+    stop_process_tree(core->bedrockTunnelPid);
+    core->bedrockTunnelPid = -1;
+  }
   delete core;
 }
 
@@ -13201,6 +17332,9 @@ void migrate_legacy_root_game_data(const AclCore* core, const AppConfig& config)
   }
 }
 
+bool sync_bedrock_local_skin_pack(AclCore* core, const AppConfig& config);
+void cleanup_bedrock_local_skin_pack(const AclCore* core);
+
 AclResult acl_bootstrap(AclCore* core, const char* request_json) {
   if (core == nullptr) {
     return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
@@ -13224,11 +17358,13 @@ AclResult acl_bootstrap(AclCore* core, const char* request_json) {
   if (!ensure_directories(core, dirs, error_message)) {
     return failure(kDirCreateFailed, "DIR_CREATE_FAILED", error_message);
   }
+  cleanup_bedrock_local_skin_pack(core);
   const acl::PlatformInfo platform = acl::current_platform();
   const SystemMemoryInfo memory = read_system_memory();
   return success({
       {"config", config_to_json(config)},
       {"dirs", dirs},
+      {"bedrockDataDefault", path_utf8(auto_bedrock_data_dir(core))},
       {"root", core->root},
       {"platform", platform.platform},
       {"arch", platform.arch},
@@ -13310,11 +17446,12 @@ AclResult acl_config_update(AclCore* core, const char* request_json) {
   }
   if (!reject_unknown_keys(request,
                            {"edition", "startupEdition", "lastEdition", "offlineUsername", "memoryMb", "memoryAuto", "javaPath", "jvmArgs", "showSnapshots", "minimizeOnLaunch", "minimizeOnClose",
-                            "windowMode", "windowWidth", "windowHeight", "verifyBeforeLaunch", "showAprilFools",
+                            "windowMode", "windowWidth", "windowHeight", "bedrockWindowMode", "bedrockWindowWidth", "bedrockWindowHeight",
+                            "verifyBeforeLaunch", "showAprilFools",
                             "showLegacyVersions", "autoSelectAfterInstall", "downloadConcurrency", "downloadSource", "animationsEnabled",
                             "transparencyEnabled", "updateChannel", "autoCheckUpdates", "backupRetention",
                             "offlineLaunchCount", "offlineLaunchPromptMuted", "oauthClientId",
-                            "theme", "backgroundImage", "iconTheme", "gameArgs", "autoDownloadJava", "gameLanguage", "versionIsolation", "versionIsolationMode", "processPriority", "downloadSpeedLimitKbps", "javaDir", "bedrockDir", "runtimeDir",
+                            "theme", "backgroundImage", "iconTheme", "gameArgs", "autoDownloadJava", "gameLanguage", "versionIsolation", "versionIsolationMode", "processPriority", "downloadSpeedLimitKbps", "javaDir", "bedrockDir", "bedrockDataDir", "runtimeDir",
                             "disableJavaLaunchWrapper", "disableLwjglUnsafeAgent", "useHighPerformanceGpu"},
                            error)) {
     return error;
@@ -13516,6 +17653,36 @@ AclResult acl_config_update(AclCore* core, const char* request_json) {
     }
     config.windowHeight = static_cast<int>(height);
   }
+  if (request.contains("bedrockWindowMode")) {
+    if (!request["bedrockWindowMode"].is_string()) {
+      return failure(kInvalidArgument, "INVALID_ARGUMENT", "bedrockWindowMode must be a string");
+    }
+    const std::string mode = request["bedrockWindowMode"].get<std::string>();
+    if (mode != "default" && mode != "custom" && mode != "fullscreen") {
+      return failure(kInvalidArgument, "INVALID_ARGUMENT", "bedrockWindowMode must be default, custom or fullscreen");
+    }
+    config.bedrockWindowMode = mode;
+  }
+  if (request.contains("bedrockWindowWidth")) {
+    if (!request["bedrockWindowWidth"].is_number_integer()) {
+      return failure(kInvalidArgument, "INVALID_ARGUMENT", "bedrockWindowWidth must be an integer");
+    }
+    const long long width = request["bedrockWindowWidth"].get<long long>();
+    if (width < 320 || width > 7680) {
+      return failure(kInvalidArgument, "INVALID_ARGUMENT", "bedrockWindowWidth must be between 320 and 7680");
+    }
+    config.bedrockWindowWidth = static_cast<int>(width);
+  }
+  if (request.contains("bedrockWindowHeight")) {
+    if (!request["bedrockWindowHeight"].is_number_integer()) {
+      return failure(kInvalidArgument, "INVALID_ARGUMENT", "bedrockWindowHeight must be an integer");
+    }
+    const long long height = request["bedrockWindowHeight"].get<long long>();
+    if (height < 240 || height > 4320) {
+      return failure(kInvalidArgument, "INVALID_ARGUMENT", "bedrockWindowHeight must be between 240 and 4320");
+    }
+    config.bedrockWindowHeight = static_cast<int>(height);
+  }
   if (request.contains("verifyBeforeLaunch")) {
     if (!request["verifyBeforeLaunch"].is_boolean()) {
       return failure(kInvalidArgument, "INVALID_ARGUMENT", "verifyBeforeLaunch must be a boolean");
@@ -13648,7 +17815,10 @@ AclResult acl_config_update(AclCore* core, const char* request_json) {
     if (!request.contains(key)) {
       return true;
     }
-    const std::string label = std::string(key) == "javaDir" ? "Java 版目录" : std::string(key) == "bedrockDir" ? "基岩版目录" : "兼容层目录";
+    const std::string label = std::string(key) == "javaDir" ? "Java 版目录"
+                              : std::string(key) == "bedrockDir" ? "基岩版目录"
+                              : std::string(key) == "bedrockDataDir" ? "基岩版数据目录"
+                              : "兼容层目录";
     if (!request[key].is_string()) {
       error = failure(kInvalidArgument, "INVALID_ARGUMENT", label + "路径无效");
       return false;
@@ -13671,15 +17841,17 @@ AclResult acl_config_update(AclCore* core, const char* request_json) {
     return true;
   };
   if (!update_storage_path("javaDir", config.javaDir) || !update_storage_path("bedrockDir", config.bedrockDir) ||
-      !update_storage_path("runtimeDir", config.runtimeDir)) {
+      !update_storage_path("bedrockDataDir", config.bedrockDataDir) || !update_storage_path("runtimeDir", config.runtimeDir)) {
     return error;
   }
   std::string error_message;
-  const bool storage_changed = request.contains("javaDir") || request.contains("bedrockDir") || request.contains("runtimeDir");
+  const bool storage_changed = request.contains("javaDir") || request.contains("bedrockDir") ||
+                               request.contains("bedrockDataDir") || request.contains("runtimeDir");
   if (storage_changed) {
     const std::pair<const std::string*, const char*> storage_dirs[] = {
         {&config.javaDir, "Java 版目录"},
         {&config.bedrockDir, "基岩版目录"},
+        {&config.bedrockDataDir, "基岩版数据目录"},
         {&config.runtimeDir, "兼容层目录"},
     };
     for (const auto& [value, label] : storage_dirs) {
@@ -13749,6 +17921,9 @@ AclResult acl_skins_list(AclCore* core, const char* request_json) {
   });
 }
 
+bool sync_bedrock_local_skin_pack(AclCore* core, const AppConfig& config);
+void cleanup_bedrock_local_skin_pack(const AclCore* core);
+
 AclResult acl_skin_select(AclCore* core, const char* request_json) {
   if (core == nullptr) {
     return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
@@ -13781,6 +17956,7 @@ AclResult acl_skin_select(AclCore* core, const char* request_json) {
   if (!save_config(core, config, error_message)) {
     return failure(kConfigWriteFailed, "CONFIG_WRITE_FAILED", error_message);
   }
+  cleanup_bedrock_local_skin_pack(core);
   return success({
       {"config", config_to_json(config)},
       {"skin", skin_to_json(core, *skin)},
@@ -13799,51 +17975,133 @@ bool write_text_file_utf8(const fs::path& path, const std::string& content) {
   return output.good();
 }
 
+void collect_com_mojang_dirs_bounded(const fs::path& base, int max_depth, std::vector<fs::path>& found,
+                                     std::size_t max_entries = 30000) {
+  std::error_code ec;
+  if (base.empty() || !fs::is_directory(base, ec)) return;
+  std::size_t visited = 0;
+  fs::recursive_directory_iterator it(base, fs::directory_options::skip_permission_denied, ec), end;
+  while (!ec && it != end && visited < max_entries) {
+    ++visited;
+    const fs::directory_entry& entry = *it;
+    std::error_code item_ec;
+    if (entry.is_directory(item_ec) && !entry.is_symlink(item_ec)) {
+      if (entry.path().filename() == "com.mojang") {
+        found.push_back(entry.path());
+        it.disable_recursion_pending();
+      } else if (it.depth() >= max_depth) {
+        it.disable_recursion_pending();
+      }
+    }
+    it.increment(ec);
+  }
+}
+
+void collect_bedrock_com_mojang_roots(const AclCore* core, std::vector<fs::path>& roots) {
+  auto add_root = [&roots](const fs::path& path, bool require_existing) {
+    if (path.empty()) return;
+    std::error_code ec;
+    if (require_existing && !fs::is_directory(path, ec)) return;
+    const fs::path normalized = path.lexically_normal();
+    for (const auto& existing : roots) {
+      if (existing.lexically_normal() == normalized) return;
+    }
+    roots.push_back(path);
+  };
+  add_root(bedrock_data_dir(core), false);
+#ifdef _WIN32
+  const fs::path roaming = windows_env_path(L"APPDATA");
+  if (!roaming.empty()) {
+    const fs::path shared_root = roaming / L"Minecraft Bedrock" / L"Users" / L"Shared" / L"games" / L"com.mojang";
+    add_root(shared_root, true);
+    const fs::path users_root = roaming / L"Minecraft Bedrock" / L"Users";
+    std::error_code ec;
+    if (fs::is_directory(users_root, ec)) {
+      for (const auto& entry : fs::directory_iterator(users_root, ec)) {
+        if (ec || !entry.is_directory(ec)) continue;
+        add_root(entry.path() / L"games" / L"com.mojang", true);
+      }
+    }
+  }
+  const fs::path local = windows_env_path(L"LOCALAPPDATA");
+  if (!local.empty()) {
+    for (const wchar_t* family : {L"Microsoft.MinecraftUWP_8wekyb3d8bbwe",
+                                  L"Microsoft.MinecraftWindowsBeta_8wekyb3d8bbwe"}) {
+      add_root(local / L"Packages" / family / L"LocalState" / L"games" / L"com.mojang", true);
+    }
+  }
+#endif
+#ifndef _WIN32
+  // Linux BedrockOnLinux 与 macOS LeviLauncher 的游戏数据都在兼容层 Wine 前缀里，
+  // 不能只看 bedrockDataDir，否则皮肤包和服务器列表进不了实际游戏。
+  const acl::bedrock::PlatformPlan plan = acl::bedrock::detect_current_plan(root_path(core));
+  if (!plan.native) {
+    const fs::path compat_data = bedrock_runtime_root(core) / plan.installSubdir / plan.dataDirName;
+    const char* editions[] = {"Minecraft Bedrock", "Minecraft Bedrock Preview"};
+    for (const char* edition : editions) {
+      const fs::path appdata = compat_data / "compatdata" / "pfx" / "drive_c" / "users" / "steamuser" /
+                               "AppData" / "Roaming" / edition;
+      add_root(appdata / "Users" / "Shared" / "games" / "com.mojang", true);
+      const fs::path users_root = appdata / "Users";
+      std::error_code users_ec;
+      if (fs::is_directory(users_root, users_ec)) {
+        for (const auto& entry : fs::directory_iterator(users_root, users_ec)) {
+          if (users_ec || !entry.is_directory(users_ec)) continue;
+          add_root(entry.path() / "games" / "com.mojang", true);
+        }
+      }
+    }
+    std::vector<fs::path> scanned;
+    collect_com_mojang_dirs_bounded(compat_data / "compatdata", 12, scanned);
+    collect_com_mojang_dirs_bounded(compat_data, 12, scanned);
+    for (const auto& path : scanned) {
+      add_root(path, true);
+    }
+  }
+#endif
+  add_root(bedrock_dir(core) / "com.mojang", true);
+}
+
 bool sync_bedrock_local_skin_pack(AclCore* core, const AppConfig& config) {
   std::error_code ec;
   const fs::path storage = java_skin_storage_dir(core);
-  const fs::path skin_path = storage / "current.png";
+  fs::path skin_path = storage / "bedrock-current.png";
+  fs::path model_path = storage / "bedrock-model.txt";
+  if (!fs::is_regular_file(skin_path, ec)) {
+    // 未单独设置基岩皮肤时，沿用 Java 当前皮肤。
+    skin_path = storage / "current.png";
+    model_path = storage / "model.txt";
+  }
   if (!fs::is_regular_file(skin_path, ec)) {
     return false;
   }
   std::string model = "wide";
   {
-    std::ifstream input(storage / "model.txt", std::ios::binary);
+    std::ifstream input(model_path, std::ios::binary);
     std::string value;
     if (input && std::getline(input, value)) {
       model = trim_ascii(value) == "slim" ? "slim" : "wide";
     }
   }
-  const fs::path pack = bedrock_dir(core) / "com.mojang" / "skin_packs" / "ACL-Local";
-  fs::create_directories(pack / "texts", ec);
-  if (ec) return false;
-  fs::copy_file(skin_path, pack / "acl_skin.png", fs::copy_options::overwrite_existing, ec);
-  if (ec) return false;
   AppConfig shared_cape_config = config;
   if (shared_cape_config.capeId.empty() && !shared_cape_config.bedrockCapeId.empty()) {
     shared_cape_config.capeId = shared_cape_config.bedrockCapeId;
   }
   std::vector<std::uint8_t> cape_bytes;
   const bool has_cape = selected_cape_png_bytes(core, shared_cape_config, cape_bytes);
-  if (has_cape) {
-    if (!write_binary_file(pack / "acl_cape.png", cape_bytes)) return false;
-  } else {
-    fs::remove(pack / "acl_cape.png", ec);
-  }
   const std::string manifest = R"JSON({
-  "format_version": 2,
+  "format_version": 1,
   "header": {
-    "name": "ACL Local Skin",
-    "description": "ACL local skin shared from Java",
+    "name": "pack.name",
+    "description": "pack.description",
     "uuid": "9c1e7b5a-4d2f-4a99-b1c3-5a7e6f8d1001",
-    "version": [1, 0, 0],
-    "min_engine_version": [1, 16, 100]
+    "version": [1, 1, 0]
   },
   "modules": [
     {
       "type": "skin_pack",
       "uuid": "9c1e7b5a-4d2f-4a99-b1c3-5a7e6f8d1002",
-      "version": [1, 0, 0]
+      "version": [1, 1, 0]
     }
   ]
 }
@@ -13854,11 +18112,113 @@ bool sync_bedrock_local_skin_pack(AclCore* core, const AppConfig& config) {
   if (has_cape) {
     skins += "      \"cape\": \"acl_cape.png\",\n";
   }
-  skins += "      \"type\": \"free\"\n    }\n  ],\n  \"serialize_name\": \"ACL Local Skin\",\n  \"localization_name\": \"ACL Local Skin\"\n}\n";
-  bool ok = write_text_file_utf8(pack / "manifest.json", manifest) &&
-            write_text_file_utf8(pack / "skins.json", skins) &&
-            write_text_file_utf8(pack / "texts" / "en_US.lang", "skin.acl_skin.name=ACL Local Skin\nskinpack.acl_local_skin.name=ACL Local Skin\n");
-  return ok;
+  skins += "      \"type\": \"free\"\n    }\n  ],\n  \"serialize_name\": \"ACL Local Skin\",\n  \"localization_name\": \"acl_local\"\n}\n";
+  const std::string lang_text =
+      "pack.name=ACL Local Skin\n"
+      "pack.description=Local skin shared from Java Edition\n"
+      "skinpack.acl_local=ACL Local Skin\n"
+      "skin.acl_local.acl_skin=ACL Local Skin\n";
+
+  std::vector<fs::path> roots;
+  collect_bedrock_com_mojang_roots(core, roots);
+  bool primary_ok = false;
+  for (std::size_t index = 0; index < roots.size(); ++index) {
+    const fs::path& data_root = roots[index];
+    bool root_ok = false;
+    for (const fs::path& pack_parent : {data_root / "skin_packs", data_root / "development_skin_packs"}) {
+      const fs::path pack = pack_parent / "ACL-Local";
+      std::error_code root_ec;
+      fs::create_directories(pack / "texts", root_ec);
+      if (root_ec) continue;
+      root_ec.clear();
+      fs::copy_file(skin_path, pack / "acl_skin.png", fs::copy_options::overwrite_existing, root_ec);
+      if (root_ec) continue;
+      if (has_cape) {
+        if (!write_binary_file(pack / "acl_cape.png", cape_bytes)) continue;
+      } else {
+        std::error_code cape_ec;
+        fs::remove(pack / "acl_cape.png", cape_ec);
+      }
+      bool ok = write_text_file_utf8(pack / "manifest.json", manifest) &&
+                write_text_file_utf8(pack / "skins.json", skins) &&
+                write_text_file_utf8(pack / "texts" / "languages.json", "[\"en_US\",\"zh_CN\"]\n") &&
+                write_text_file_utf8(pack / "texts" / "en_US.lang", lang_text) &&
+                write_text_file_utf8(pack / "texts" / "zh_CN.lang", lang_text);
+      if (ok) {
+        std::error_code icon_ec;
+        fs::copy_file(skin_path, pack / "pack_icon.png", fs::copy_options::overwrite_existing, icon_ec);
+        root_ok = true;
+      }
+    }
+    std::error_code custom_ec;
+    const fs::path custom_skin_dir = data_root / "custom_skins";
+    fs::create_directories(custom_skin_dir, custom_ec);
+    if (!custom_ec) {
+      fs::copy_file(skin_path, custom_skin_dir / "ACL Local Skin.png", fs::copy_options::overwrite_existing, custom_ec);
+    }
+    if (index == 0) primary_ok = root_ok;
+  }
+  return primary_ok;
+}
+
+void remove_bedrock_local_skin_pack_roots(const std::vector<fs::path>& roots) {
+  for (const auto& data_root : roots) {
+    std::error_code ec;
+    fs::remove_all(data_root / "development_skin_packs" / "ACL-Local", ec);
+    ec.clear();
+    fs::remove_all(data_root / "skin_packs" / "ACL-Local", ec);
+    ec.clear();
+    fs::remove(data_root / "custom_skins" / "ACL Local Skin.png", ec);
+  }
+}
+
+void cleanup_bedrock_local_skin_pack(const AclCore* core) {
+  std::vector<fs::path> roots;
+  collect_bedrock_com_mojang_roots(core, roots);
+  remove_bedrock_local_skin_pack_roots(roots);
+}
+
+struct BedrockSkinLease {
+  std::vector<fs::path> roots;
+  bool active = false;
+  void arm(std::vector<fs::path> value) {
+    roots = std::move(value);
+    active = true;
+  }
+  void disarm() { active = false; }
+  ~BedrockSkinLease() {
+    if (active) {
+      remove_bedrock_local_skin_pack_roots(roots);
+    }
+  }
+};
+
+#ifdef _WIN32
+bool win_process_alive(unsigned long pid);
+#endif
+
+void schedule_bedrock_local_skin_cleanup(std::vector<fs::path> roots, long long pid) {
+  if (roots.empty()) {
+    return;
+  }
+  std::thread([roots = std::move(roots), pid]() {
+    for (;;) {
+      bool alive = false;
+      if (pid > 0) {
+#ifdef _WIN32
+        alive = win_process_alive(static_cast<unsigned long>(pid));
+#else
+        alive = kill(static_cast<pid_t>(pid), 0) == 0 || errno == EPERM;
+#endif
+      }
+      if (!alive) {
+        break;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(400));
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    remove_bedrock_local_skin_pack_roots(roots);
+  }).detach();
 }
 
 AclResult acl_java_skin_pack_save(AclCore* core, const char* request_json) {
@@ -13886,11 +18246,11 @@ AclResult acl_java_skin_pack_save(AclCore* core, const char* request_json) {
   const std::string data_url = request["dataUrl"].get<std::string>();
   const std::string prefix = "data:image/png;base64,";
   if (data_url.rfind(prefix, 0) != 0 || data_url.size() > 1024 * 1024) {
-    return failure(kInvalidArgument, "INVALID_ARGUMENT", "仅支持不超过 512 KB 的 64x64 或 64x32 PNG 皮肤");
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "仅支持不超过 512 KB 的 64x64、64x32 或 128x128 PNG 皮肤");
   }
   std::vector<std::uint8_t> bytes;
-  if (!base64_decode_std(data_url.substr(prefix.size()), bytes) || !skin_png_bytes_valid(bytes)) {
-    return failure(kInvalidArgument, "INVALID_ARGUMENT", "仅支持不超过 512 KB 的 64x64 或 64x32 PNG 皮肤");
+  if (!base64_decode_std(data_url.substr(prefix.size()), bytes) || !bedrock_skin_png_bytes_valid(bytes)) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "仅支持不超过 512 KB 的 64x64、64x32 或 128x128 PNG 皮肤");
   }
   std::error_code ec;
   const fs::path storage = java_skin_storage_dir(core);
@@ -13902,10 +18262,7 @@ AclResult acl_java_skin_pack_save(AclCore* core, const char* request_json) {
     std::ofstream output(storage / "model.txt", std::ios::binary | std::ios::trunc);
     output << model;
   }
-  AppConfig sync_config;
-  if (load_config(core, sync_config, error)) {
-    sync_bedrock_local_skin_pack(core, sync_config);
-  }
+  cleanup_bedrock_local_skin_pack(core);
   return success({{"saved", true}, {"model", model}});
 }
 
@@ -14386,11 +18743,20 @@ AclResult acl_skin_remove(AclCore* core, const char* request_json) {
   if (!load_config(core, config, error)) {
     return error;
   }
+  bool config_changed = false;
   if (config.skinId == id) {
     config.skinId = "steve";
-    if (!save_config(core, config, error_message)) {
-      return failure(kConfigWriteFailed, "CONFIG_WRITE_FAILED", error_message);
-    }
+    config_changed = true;
+  }
+  if (config.bedrockSkinId == id) {
+    config.bedrockSkinId.clear();
+    config_changed = true;
+    fs::remove(java_skin_storage_dir(core) / "bedrock-current.png", ec);
+    ec.clear();
+    fs::remove(java_skin_storage_dir(core) / "bedrock-model.txt", ec);
+  }
+  if (config_changed && !save_config(core, config, error_message)) {
+    return failure(kConfigWriteFailed, "CONFIG_WRITE_FAILED", error_message);
   }
   nlohmann::json listed = nlohmann::json::array();
   for (const auto& skin : kSkins) {
@@ -14646,8 +19012,8 @@ AclResult acl_catalog_java(AclCore* core, const char* request_json) {
       latest["snapshot"] = manifest["latest"]["snapshot"];
     }
   }
-  
-  
+  // Never block the version list on the large patch-notes feed. Read the
+  // cached copy immediately and warm the cache in the background if needed.
   const fs::path feed_cache_dir = acl_dir(core) / "cache";
   nlohmann::json notes = nlohmann::json::object();
   if (!read_launcher_feed_cache_file(feed_cache_dir / "javaPatchNotes.json", notes)) {
@@ -15404,11 +19770,11 @@ bool store_resolve_update_url(const std::string& update_id, std::string& url, st
     std::string transport_error;
     if (!http_send("POST", "https://fe3.delivery.mp.microsoft.com/ClientWebService/Client.asmx/secured", body, headers,
                    response, transport_error, 10, 30)) {
-      error_message = transport_error.empty() ? "无法连接微软商店服务" : transport_error;
+      error_message = transport_error.empty() ? "无法连接微软下载服务" : transport_error;
       continue;
     }
     if (response.status != 200) {
-      error_message = "微软商店服务返回 HTTP " + std::to_string(response.status);
+      error_message = "微软下载服务返回 HTTP " + std::to_string(response.status);
       continue;
     }
     std::vector<std::string> candidates;
@@ -15429,7 +19795,7 @@ bool store_resolve_update_url(const std::string& update_id, std::string& url, st
       search_from = close + 6;
     }
     if (candidates.empty()) {
-      error_message = "微软商店未返回可用的下载地址";
+      error_message = "微软下载服务未返回可用的下载地址";
       continue;
     }
     std::string fallback_url;
@@ -15464,7 +19830,7 @@ bool store_resolve_update_url(const std::string& update_id, std::string& url, st
       package_size = fallback_size;
       return true;
     }
-    error_message = "微软商店未返回可用的安装包地址";
+    error_message = "微软下载服务未返回可用的安装包地址";
   }
   return false;
 }
@@ -15557,7 +19923,8 @@ nlohmann::json gdk_resolve_package(const nlohmann::json& links, const std::strin
     }
     for (auto it = links[channel].begin(); it != links[channel].end(); ++it) {
       const std::string key = it.key();
-      const bool matches = key.rfind(release_prefix, 0) == 0 || key.rfind(modern_prefix, 0) == 0;
+      const bool matches = key == catalog_id || key == ("1." + catalog_id) ||
+                           key.rfind(release_prefix, 0) == 0 || key.rfind(modern_prefix, 0) == 0;
       if (!matches || !it.value().is_array() || it.value().empty()) {
         continue;
       }
@@ -15636,11 +20003,14 @@ void attach_gdk_install_info(const AclCore* core, bool refresh, const nlohmann::
     }
     const std::string id = item["id"].get<std::string>();
     nlohmann::json resolved = {{"found", false}};
-    if (mcappx != nullptr) {
-      resolved = mcappx_resolve_package(*mcappx, id);
+    if (has_links) {
+      nlohmann::json link_resolved = gdk_resolve_package(links, id);
+      if (link_resolved.value("found", false)) {
+        resolved = std::move(link_resolved);
+      }
     }
-    if (!resolved.value("found", false) && has_links) {
-      resolved = gdk_resolve_package(links, id);
+    if (!resolved.value("found", false) && mcappx != nullptr) {
+      resolved = mcappx_resolve_package(*mcappx, id);
     }
     const bool found = resolved.value("found", false);
     std::string build_type = resolved.value("buildType", "");
@@ -15649,10 +20019,15 @@ void attach_gdk_install_info(const AclCore* core, bool refresh, const nlohmann::
     if (build_type.empty()) {
       build_type = msixvc ? "GDK" : "UWP";
     }
+    const std::string item_type = item.value("type", "release");
+    const std::string resolved_channel = resolved.value("channel", "");
+    const bool preview = item_type != "release" || resolved_channel == "preview" || item.value("channel", "") == "preview";
+    (void)preview;
+    (void)build_type;
     const bool installable = found;
     item["directInstall"] = installable;
     item["buildType"] = build_type;
-    if (found) {
+    if (found && installable) {
       item["gdkVersion"] = resolved.value("gdkVersion", "");
       item["packageName"] = package_name;
       item["packageFamilyName"] = resolved.value("familyName", "");
@@ -15675,6 +20050,30 @@ std::string gdk_curl_quote(const std::string& value) {
 #endif
 }
 
+bool gdk_read_content_range_total(const fs::path& headers, std::uint64_t& total_size) {
+  total_size = 0;
+  std::ifstream input(headers, std::ios::binary);
+  if (!input) {
+    return false;
+  }
+  std::string line;
+  while (std::getline(input, line)) {
+    if (!line.empty() && line.back() == '\r') {
+      line.pop_back();
+    }
+    const std::string lower = to_lower_ascii(line);
+    if (lower.rfind("content-range:", 0) == 0) {
+      const std::size_t slash = line.rfind('/');
+      std::uint64_t parsed = 0;
+      if (slash != std::string::npos && parse_unsigned_decimal(trim_ascii(line.substr(slash + 1)), parsed) && parsed > 0) {
+        total_size = parsed;
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 bool gdk_probe_mirror(const std::string& url, std::uint64_t& total_size, long long& latency_ms) {
   total_size = 0;
   latency_ms = 0;
@@ -15693,7 +20092,7 @@ bool gdk_probe_mirror(const std::string& url, std::uint64_t& total_size, long lo
   const std::string devnull = "/dev/null";
   const std::string redirect = " >/dev/null 2>&1";
 #endif
-  const std::string command = "curl -sS -L --connect-timeout 5 --max-time 10 --range 0-0 -D " +
+  const std::string command = "curl -sS -L --connect-timeout 4 --max-time 6 --range 0-0 -D " +
                               gdk_curl_quote(path_utf8(headers)) + " -o " + devnull + " " + gdk_curl_quote(url) + redirect;
   const auto started = std::chrono::steady_clock::now();
   const int status = run_shell_command(command.c_str());
@@ -15701,22 +20100,7 @@ bool gdk_probe_mirror(const std::string& url, std::uint64_t& total_size, long lo
       std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count());
   bool ok = status == 0 && fs::is_regular_file(headers, ec);
   if (ok) {
-    std::ifstream input(headers, std::ios::binary);
-    std::string line;
-    while (std::getline(input, line)) {
-      if (!line.empty() && line.back() == '\r') {
-        line.pop_back();
-      }
-      const std::string lower = to_lower_ascii(line);
-      if (lower.rfind("content-range:", 0) == 0) {
-        const std::size_t slash = line.rfind('/');
-        std::uint64_t parsed = 0;
-        if (slash != std::string::npos && parse_unsigned_decimal(line.substr(slash + 1), parsed) && parsed > 0) {
-          total_size = parsed;
-          break;
-        }
-      }
-    }
+    gdk_read_content_range_total(headers, total_size);
     if (total_size == 0) {
       std::uint64_t length = 0;
       if (read_header_size(headers, "content-length:", length) && length > 1) {
@@ -15726,6 +20110,56 @@ bool gdk_probe_mirror(const std::string& url, std::uint64_t& total_size, long lo
   }
   fs::remove(headers, ec);
   return ok;
+}
+
+bool gdk_probe_mirror_speed(const std::string& url, std::uint64_t total_size, double& speed_bps) {
+  speed_bps = 0.0;
+  if (!valid_bedrock_cdn_url(url) || total_size == 0) {
+    return false;
+  }
+  constexpr std::uint64_t kMaxSpeedProbeBytes = 512ULL * 1024ULL;
+  const std::uint64_t probe_bytes = std::min(total_size, kMaxSpeedProbeBytes);
+  if (probe_bytes == 0) {
+    return false;
+  }
+  static std::atomic<std::uint64_t> speed_counter{0};
+  std::error_code ec;
+  const std::uint64_t tag = speed_counter.fetch_add(1) + 1;
+  const fs::path base = fs::temp_directory_path() / ("acl-gdk-speed-" + std::to_string(tag));
+  const fs::path headers = path_from_utf8(path_utf8(base) + ".hdr");
+  const fs::path body = path_from_utf8(path_utf8(base) + ".bin");
+  fs::remove(headers, ec);
+  ec.clear();
+  fs::remove(body, ec);
+#ifdef _WIN32
+  const std::string redirect = " >NUL 2>NUL";
+#else
+  const std::string redirect = " >/dev/null 2>&1";
+#endif
+  const std::string command = "curl -sS -L --connect-timeout 3 --max-time 4 --range 0-" +
+                              std::to_string(probe_bytes - 1) + " -D " +
+                              gdk_curl_quote(path_utf8(headers)) + " -o " + gdk_curl_quote(path_utf8(body)) + " " +
+                              gdk_curl_quote(url) + redirect;
+  const auto started = std::chrono::steady_clock::now();
+  const int status = run_shell_command(command.c_str());
+  (void)status;
+  const double elapsed = std::max(
+      0.05, std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count());
+  std::uint64_t body_bytes = 0;
+  if (fs::is_regular_file(body, ec)) {
+    const std::uintmax_t raw_size = fs::file_size(body, ec);
+    if (!ec && raw_size > 0) {
+      body_bytes = static_cast<std::uint64_t>(std::min<std::uintmax_t>(raw_size, probe_bytes));
+    }
+  }
+  fs::remove(headers, ec);
+  ec.clear();
+  fs::remove(body, ec);
+  if (body_bytes == 0) {
+    return false;
+  }
+  speed_bps = static_cast<double>(body_bytes) / elapsed;
+  return speed_bps > 0.0;
 }
 
 bool gdk_download_package(AclCore* core, const std::string& catalog_id, const std::string& gdk_version,
@@ -15776,8 +20210,8 @@ bool gdk_download_package(AclCore* core, const std::string& catalog_id, const st
       if (!cn) return 1;
       return 2;
     }
-    
-    
+    // Auto mode keeps the regional preference for ordering probes; all reachable
+    // mirrors in the preferred pool are then sampled in parallel for throughput.
     if (cn) return 0;
     if (delivery) return 1;
     return 2;
@@ -15790,18 +20224,147 @@ bool gdk_download_package(AclCore* core, const std::string& catalog_id, const st
   if (ordered.empty()) {
     ordered = mirrors;
   }
-  for (const auto& mirror : ordered) {
-    std::uint64_t size = 0;
-    long long latency = 0;
-    if (gdk_probe_mirror(mirror, size, latency) && size > 0) {
-      total_size = size;
-      break;
+  constexpr double kDownloadPercentMax = 90.0;
+  struct GdkMirrorCandidate {
+    bool reachable = false;
+    std::uint64_t total_size = 0;
+    long long latency_ms = 0;
+    double speed_bps = 0.0;
+  };
+  std::vector<GdkMirrorCandidate> candidates(ordered.size());
+  {
+    std::atomic<std::size_t> next_index{0};
+    const std::size_t worker_count = std::min<std::size_t>(8, ordered.size());
+    std::vector<std::thread> workers;
+    workers.reserve(worker_count);
+    for (std::size_t worker = 0; worker < worker_count; ++worker) {
+      workers.emplace_back([&]() {
+        for (;;) {
+          const std::size_t index = next_index.fetch_add(1);
+          if (index >= ordered.size() || g_bedrock_install_cancel.load()) {
+            break;
+          }
+          GdkMirrorCandidate probe;
+          probe.reachable = gdk_probe_mirror(ordered[index], probe.total_size, probe.latency_ms) && probe.total_size > 0;
+          candidates[index] = probe;
+        }
+      });
+    }
+    for (auto& worker : workers) {
+      worker.join();
     }
   }
   if (g_bedrock_install_cancel.load()) {
     error = failure(kCancelledError, "CANCELLED", "download cancelled");
     return false;
   }
+  std::vector<std::size_t> reachable;
+  for (std::size_t index = 0; index < ordered.size(); ++index) {
+    if (candidates[index].reachable) {
+      reachable.push_back(index);
+    }
+  }
+  if (!reachable.empty()) {
+    std::vector<std::size_t> cn_reachable;
+    std::vector<std::size_t> intl_reachable;
+    for (std::size_t index : reachable) {
+      if (is_cn(ordered[index])) {
+        cn_reachable.push_back(index);
+      } else {
+        intl_reachable.push_back(index);
+      }
+    }
+    auto by_latency = [&](std::vector<std::size_t>& list) {
+      std::stable_sort(list.begin(), list.end(), [&](std::size_t left, std::size_t right) {
+        return candidates[left].latency_ms < candidates[right].latency_ms;
+      });
+    };
+    by_latency(cn_reachable);
+    by_latency(intl_reachable);
+    std::vector<std::size_t> preferred;
+    constexpr std::size_t kMaxSpeedProbes = 6;
+    constexpr std::size_t kPerPoolProbe = 3;
+    if (source == "xbox-cn") {
+      preferred = cn_reachable.empty() ? intl_reachable : cn_reachable;
+      if (preferred.size() > kMaxSpeedProbes) preferred.resize(kMaxSpeedProbes);
+    } else if (source == "official") {
+      preferred = intl_reachable.empty() ? cn_reachable : intl_reachable;
+      if (preferred.size() > kMaxSpeedProbes) preferred.resize(kMaxSpeedProbes);
+    } else {
+      for (std::size_t index : cn_reachable) {
+        if (preferred.size() >= kPerPoolProbe) break;
+        preferred.push_back(index);
+      }
+      for (std::size_t index : intl_reachable) {
+        if (preferred.size() >= kPerPoolProbe * 2) break;
+        preferred.push_back(index);
+      }
+      if (preferred.empty()) {
+        preferred = reachable;
+        if (preferred.size() > kMaxSpeedProbes) preferred.resize(kMaxSpeedProbes);
+      }
+    }
+    std::size_t chosen = preferred.front();
+    if (preferred.size() > 1) {
+      std::vector<std::thread> workers;
+      workers.reserve(preferred.size());
+      for (std::size_t index : preferred) {
+        workers.emplace_back([&, index]() {
+          double speed = 0.0;
+          if (gdk_probe_mirror_speed(ordered[index], candidates[index].total_size, speed)) {
+            candidates[index].speed_bps = speed;
+          }
+        });
+      }
+      for (auto& worker : workers) {
+        worker.join();
+      }
+      if (g_bedrock_install_cancel.load()) {
+        error = failure(kCancelledError, "CANCELLED", "download cancelled");
+        return false;
+      }
+    }
+    std::vector<std::size_t> ranked;
+    for (std::size_t index : preferred) {
+      if (candidates[index].speed_bps > 0.0) ranked.push_back(index);
+    }
+    std::vector<std::string> selected_urls;
+    if (!ranked.empty()) {
+      std::stable_sort(ranked.begin(), ranked.end(), [&](std::size_t left, std::size_t right) {
+        return candidates[left].speed_bps > candidates[right].speed_bps;
+      });
+      chosen = ranked.front();
+      const double best_speed = candidates[chosen].speed_bps;
+      std::vector<std::size_t> fast_pool;
+      fast_pool.push_back(chosen);
+      for (std::size_t index : ranked) {
+        if (fast_pool.size() >= 3) break;
+        if (index == chosen) continue;
+        if (candidates[index].speed_bps >= best_speed * 0.7) {
+          fast_pool.push_back(index);
+        }
+      }
+      for (std::size_t index : fast_pool) {
+        selected_urls.push_back(ordered[index]);
+      }
+    } else {
+      chosen = preferred.front();
+      selected_urls.push_back(ordered[chosen]);
+    }
+    total_size = candidates[chosen].total_size;
+    // Only the measured fast pool (up to 3 mirrors) participates in ranged chunks;
+    // slower mirrors are left out entirely so they cannot drag the download down.
+    ordered.swap(selected_urls);
+  }
+  if (g_bedrock_install_cancel.load()) {
+    error = failure(kCancelledError, "CANCELLED", "download cancelled");
+    return false;
+  }
+  used_mirror = ordered.front();
+  emit_event(core, "bedrock.game.progress", {{"id", catalog_id}, {"gdkVersion", gdk_version}, {"phase", "downloading"},
+                                             {"percent", 0.0}, {"downloadedBytes", 0},
+                                             {"totalBytes", total_size}, {"speedBytesPerSecond", 0},
+                                             {"mirror", used_mirror}, {"label", "正在下载游戏文件"}, {"source", source}});
   const fs::path part_legacy = path_utf8(target) + ".download";
   fs::remove(part_legacy, ec);
   if (fs::is_regular_file(target, ec)) {
@@ -15810,9 +20373,10 @@ bool gdk_download_package(AclCore* core, const std::string& catalog_id, const st
       downloaded_bytes = existing;
       used_mirror = ordered.front();
       emit_event(core, "bedrock.game.progress", {{"id", catalog_id}, {"gdkVersion", gdk_version}, {"phase", "downloading"},
-                                                 {"percent", 100.0}, {"downloadedBytes", existing},
+                                                 {"percent", kDownloadPercentMax}, {"downloadedBytes", existing},
                                                  {"totalBytes", total_size > 0 ? total_size : existing},
-                                                 {"speedBytesPerSecond", 0}, {"mirror", used_mirror}});
+                                                 {"speedBytesPerSecond", 0}, {"mirror", used_mirror},
+                                                 {"label", "游戏文件已存在，准备校验"}, {"source", source}});
       return true;
     }
   }
@@ -15837,14 +20401,15 @@ bool gdk_download_package(AclCore* core, const std::string& catalog_id, const st
         }
         double percent = 0.0;
         if (total_size > 0) {
-          percent = std::min(100.0, static_cast<double>(downloaded) * 100.0 / static_cast<double>(total_size));
+          percent = std::min(kDownloadPercentMax,
+                             static_cast<double>(downloaded) * kDownloadPercentMax / static_cast<double>(total_size));
         }
         emit_event(core, "bedrock.game.progress", {{"id", catalog_id}, {"gdkVersion", gdk_version}, {"phase", "downloading"},
                                                    {"percent", percent}, {"downloadedBytes", downloaded},
                                                    {"totalBytes", total_size},
                                                    {"speedBytesPerSecond", static_cast<std::uint64_t>(std::max(0.0, speed))},
                                                    {"mirror", used_mirror.empty() ? ordered.front() : used_mirror},
-                                                   {"source", source}});
+                                                   {"label", "正在下载游戏文件"}, {"source", source}});
         last_emit_at = downloaded;
       },
       effective_download_speed_limit(core), &g_bedrock_install_cancel, nullptr);
@@ -15870,9 +20435,10 @@ bool gdk_download_package(AclCore* core, const std::string& catalog_id, const st
   downloaded_bytes = final_bytes;
   used_mirror = ordered.front();
   emit_event(core, "bedrock.game.progress", {{"id", catalog_id}, {"gdkVersion", gdk_version}, {"phase", "downloading"},
-                                             {"percent", 100.0}, {"downloadedBytes", final_bytes},
+                                             {"percent", kDownloadPercentMax}, {"downloadedBytes", final_bytes},
                                              {"totalBytes", total_size}, {"speedBytesPerSecond", 0},
-                                             {"mirror", used_mirror}, {"source", source}});
+                                             {"mirror", used_mirror}, {"label", "游戏文件下载完成，准备校验"},
+                                             {"source", source}});
   return true;
 }
 
@@ -15894,27 +20460,27 @@ bool msixvc_error_is_auth(const std::string& code) {
 std::string bedrock_msixvc_error_message(const std::string& raw) {
   const std::string code = trim_ascii(raw);
   static const std::pair<const char*, const char*> messages[] = {
-      {"ERR_AUTH_INTERACTION_REQUIRED", "需要选择微软商店账号，请在弹出的微软账号面板中登录已购买 Minecraft 的微软账号"},
-      {"ERR_AUTH_ACCOUNT_SELECTION", "读取微软商店账号失败，请重新选择微软账号"},
-      {"ERR_AUTH_ACCOUNT_CHANGED", "微软商店账号已变化，请重新选择微软账号"},
+      {"ERR_AUTH_INTERACTION_REQUIRED", "需要验证微软账号，请在弹出的窗口中登录已购买 Minecraft 的微软账号"},
+      {"ERR_AUTH_ACCOUNT_SELECTION", "读取微软账号失败，请重新登录微软账号"},
+      {"ERR_AUTH_ACCOUNT_CHANGED", "微软账号已变化，请重新登录"},
       {"ERR_AUTH_TIMEOUT", "等待微软账号登录超时，请重新尝试"},
       {"ERR_AUTH_UI_UNAVAILABLE", "无法打开微软账号登录窗口，请重启启动器后重试"},
       {"ERR_AUTH_DEVICE_CACHE", "微软设备授权缓存损坏，请重新选择微软账号后重试"},
       {"ERR_AUTH_DEVICE_PROVISION", "微软设备授权失败，请检查网络后重试"},
       {"ERR_AUTH_DEVICE_TOKEN", "无法连接微软账号服务，请检查网络或代理后重试"},
-      {"ERR_AUTH_DEVICE_BUSY", "另一个安装任务正在验证微软账号，请稍后重试"},
-      {"ERR_AUTH_BROWSER_STORE_UNAVAILABLE", "Windows 商店账号服务不可用，请确认系统已登录微软账号"},
+      {"ERR_AUTH_DEVICE_BUSY", "另一个安装任务正在验证账号，请稍后重试"},
+      {"ERR_AUTH_BROWSER_STORE_UNAVAILABLE", "系统账号服务不可用，请确认 Windows 已登录微软账号"},
       {"ERR_AUTH_FAILED", "微软账号验证失败，请重新选择微软账号"},
       {"ERR_AUTH_WAM_NOT_SIGNED_IN", "Windows 没有已登录的微软账号，请在弹出的面板中选择微软账号"},
       {"ERR_LICENSE_NOT_ENTITLED", "当前微软账号没有 Minecraft 基岩版（Windows 版）的购买授权，请使用已购买游戏的微软账号"},
-      {"ERR_LICENSE_FULL_REQUIRED", "当前微软账号只返回了试用授权，请确认已购买 Minecraft 基岩版（Windows 版）"},
-      {"ERR_LICENSE_MISSING_KEY", "微软商店没有返回此版本的内容密钥，请确认账号拥有该版本授权或删除安装包后重新下载"},
-      {"ERR_LICENSE_UNSUPPORTED", "微软商店返回了不受支持的内容授权，请更新启动器后重试"},
-      {"ERR_LICENSE_HTTP", "连接微软商店授权服务失败，请检查网络或代理后重试"},
-      {"ERR_LICENSE_CATALOG", "读取微软商店商品信息失败，请检查网络后重试"},
+      {"ERR_LICENSE_FULL_REQUIRED", "当前微软账号没有完整的游戏授权，请确认已购买 Minecraft 基岩版（Windows 版）"},
+      {"ERR_LICENSE_MISSING_KEY", "未能获取此版本的安装授权，请确认账号拥有该版本或重新下载安装"},
+      {"ERR_LICENSE_UNSUPPORTED", "此版本的安装授权不受支持，请更新启动器后重试"},
+      {"ERR_LICENSE_HTTP", "连接微软账号授权服务失败，请检查网络或代理后重试"},
+      {"ERR_LICENSE_CATALOG", "读取版本授权信息失败，请检查网络后重试"},
       {"ERR_LICENSE_DEVICE_MISMATCH", "该版本授权绑定了其他设备，请重新选择微软账号后重试"},
-      {"ERR_MSIXVC_UNSUPPORTED_FORMAT", "这个安装包不是完整的 MSIXVC 文件或格式不受支持，请删除后重新下载该版本"},
-      {"ERR_NATIVE_MSIXVC", "基岩版安装包解包失败，请重新下载该版本后重试"},
+      {"ERR_MSIXVC_UNSUPPORTED_FORMAT", "这个安装包不完整或格式不受支持，请删除后重新下载该版本"},
+      {"ERR_NATIVE_MSIXVC", "基岩版安装包处理失败，请重新下载该版本后重试"},
       {"ERR_TARGET_EXISTS", "目标目录已存在，请关闭占用游戏文件的程序后重试"},
       {"ERR_CANCELED", "已取消安装"},
   };
@@ -15931,11 +20497,11 @@ bool run_msixvc_authorize_stream(AclCore* core, const std::string& id, const std
   std::error_code ec;
   const fs::path helper = acl_dir(core) / "bin" / "msixvc-native.exe";
   if (!fs::is_regular_file(helper, ec)) {
-    error_out = "缺少基岩版 GDK 安装组件，请重新下载启动器完整包";
+    error_out = "缺少基岩版安装组件，请重新下载启动器完整包";
     return false;
   }
   fs::create_directories(cache_dir, ec);
-  emit_bedrock_stage(core, id, gdk_version, "authorizing", 92.0, "正在验证微软商店账号");
+  emit_bedrock_stage(core, id, gdk_version, "authorizing", 92.0, "正在验证游戏授权");
   const fs::path log_path = work_dir / "msixvc-signin.log";
   fs::remove(log_path, ec);
   std::string spawn_error;
@@ -15993,7 +20559,7 @@ bool run_msixvc_extract_stream(AclCore* core, const std::string& id, const std::
   std::error_code ec;
   const fs::path helper = acl_dir(core) / "bin" / "msixvc-native.exe";
   if (!fs::is_regular_file(helper, ec)) {
-    error_out = "缺少基岩版 GDK 安装组件，请重新下载启动器完整包";
+    error_out = "缺少基岩版安装组件，请重新下载启动器完整包";
     return false;
   }
   fs::remove_all(target_dir, ec);
@@ -16010,10 +20576,10 @@ bool run_msixvc_extract_stream(AclCore* core, const std::string& id, const std::
        path_utf8(target_dir)},
       path_utf8(work_dir), log_path, spawn_error);
   if (pid <= 0) {
-    error_out = spawn_error.empty() ? "无法启动基岩版解包组件" : spawn_error;
+    error_out = spawn_error.empty() ? "无法启动基岩版安装组件" : spawn_error;
     return false;
   }
-  emit_bedrock_stage(core, id, gdk_version, "extracting", 93.0, "正在解包游戏文件");
+  emit_bedrock_stage(core, id, gdk_version, "extracting", 93.0, "正在安装游戏文件");
   std::ifstream reader;
   std::string buffer;
   std::size_t read_pos = 0;
@@ -16052,7 +20618,7 @@ bool run_msixvc_extract_stream(AclCore* core, const std::string& id, const std::
           emit_event(core, "bedrock.game.progress",
                      {{"id", id}, {"gdkVersion", gdk_version}, {"phase", "extracting"},
                       {"percent", 93.0 + ratio * 5.0}, {"downloadedBytes", cur_u}, {"totalBytes", tot_u},
-                      {"speedBytesPerSecond", 0}, {"mirror", ""}, {"label", "正在解包游戏文件"}});
+                      {"speedBytesPerSecond", 0}, {"mirror", ""}, {"label", "正在安装游戏文件"}});
         }
       } else if (parsed.contains("error") && parsed["error"].is_string()) {
         last_error = parsed["error"].get<std::string>();
@@ -16086,7 +20652,7 @@ bool run_msixvc_extract_stream(AclCore* core, const std::string& id, const std::
         if (tail.size() > 600) tail = tail.substr(tail.size() - 600);
         tail = compact_log_line(tail);
       }
-      error_out = tail.empty() ? "基岩版解包失败，未生成游戏文件" : ("基岩版解包失败：" + tail);
+      error_out = tail.empty() ? "基岩版安装失败，未生成游戏文件" : ("基岩版安装失败：" + tail);
     }
     return false;
   }
@@ -16574,11 +21140,19 @@ AclResult acl_bedrock_game_install(AclCore* core, const char* request_json) {
   }
   nlohmann::json request;
   AclResult error{};
-  if (!parse_object(request_json, request, error) || !reject_unknown_keys(request, {"id", "refresh", "source"}, error)) {
+  if (!parse_object(request_json, request, error) ||
+      !reject_unknown_keys(request, {"id", "refresh", "source", "forceReinstall"}, error)) {
     return error;
   }
   if (!request.contains("id") || !request["id"].is_string()) {
     return failure(kInvalidArgument, "INVALID_ARGUMENT", "id must be a string");
+  }
+  bool force_reinstall = false;
+  if (request.contains("forceReinstall")) {
+    if (!request["forceReinstall"].is_boolean()) {
+      return failure(kInvalidArgument, "INVALID_ARGUMENT", "forceReinstall must be a boolean");
+    }
+    force_reinstall = request["forceReinstall"].get<bool>();
   }
   std::string bedrock_source = "auto";
   if (request.contains("source")) {
@@ -16624,7 +21198,16 @@ AclResult acl_bedrock_game_install(AclCore* core, const char* request_json) {
   } bedrock_busy_reset{g_bedrock_install_busy, g_bedrock_install_cancel};
   nlohmann::json mcappx;
   nlohmann::json resolved = {{"found", false}};
-  if (mcappx_load_data(core, refresh, mcappx)) {
+  {
+    nlohmann::json links;
+    if (gdk_load_links(core, refresh, links)) {
+      nlohmann::json link_resolved = gdk_resolve_package(links, id);
+      if (link_resolved.value("found", false)) {
+        resolved = std::move(link_resolved);
+      }
+    }
+  }
+  if (!resolved.value("found", false) && mcappx_load_data(core, refresh, mcappx)) {
     resolved = mcappx_resolve_package(mcappx, id);
   }
   const std::string catalog_build_type = resolved.value("buildType", "");
@@ -16687,11 +21270,43 @@ AclResult acl_bedrock_game_install(AclCore* core, const char* request_json) {
   std::string application_id = resolved.value("applicationId", "App");
   const fs::path version_dir = bedrock_dir(core) / "versions" / id;
   std::error_code ec;
+  const bool had_complete_install =
+      fs::is_regular_file(version_dir / "game" / "Minecraft.Windows.exe", ec) &&
+      (fs::is_regular_file(version_dir / "game" / "MicrosoftGame.Config", ec) ||
+       fs::is_regular_file(version_dir / "game" / "AppxManifest.xml", ec));
   fs::create_directories(version_dir, ec);
   if (ec) {
     return failure(kDirCreateFailed, "DIR_CREATE_FAILED", "无法创建基岩版版本目录");
   }
   const fs::path package_path = version_dir / package_name;
+  if (force_reinstall) {
+    std::error_code force_ec;
+    fs::remove(package_path, force_ec);
+    force_ec.clear();
+    fs::remove(package_path.string() + ".part", force_ec);
+    force_ec.clear();
+  }
+  struct BedrockInstallCleanupGuard {
+    fs::path version_dir;
+    fs::path package_path;
+    bool keep_existing;
+    bool completed = false;
+    ~BedrockInstallCleanupGuard() {
+      if (completed) {
+        return;
+      }
+      std::error_code cleanup_ec;
+      fs::remove(package_path, cleanup_ec);
+      cleanup_ec.clear();
+      fs::remove(package_path.string() + ".part", cleanup_ec);
+      cleanup_ec.clear();
+      fs::remove(package_path.string() + ".download", cleanup_ec);
+      cleanup_ec.clear();
+      if (!keep_existing) {
+        fs::remove_all(version_dir, cleanup_ec);
+      }
+    }
+  } cleanup_guard{version_dir, package_path, had_complete_install};
   std::uint64_t total_size = 0;
   std::string mirror;
   std::uint64_t downloaded_bytes = 0;
@@ -16703,10 +21318,13 @@ AclResult acl_bedrock_game_install(AclCore* core, const char* request_json) {
     total_size = fs::file_size(package_path, ec);
   }
   const bool is_msixvc_package = text_ends_with_case_insensitive(package_name, ".msixvc");
+  const std::string resolved_channel = resolved.value("channel", "release");
+  const std::string version_type =
+      resolved_channel == "release" ? "release" : (resolved_channel.empty() ? "preview" : resolved_channel);
   const std::string metadata_dump = [&]() {
     nlohmann::json metadata = {
         {"id", id},
-        {"type", "release"},
+        {"type", version_type},
         {"releaseTime", ""},
         {"runtimeManaged", false},
         {"directInstall", true},
@@ -16736,7 +21354,7 @@ AclResult acl_bedrock_game_install(AclCore* core, const char* request_json) {
     std::error_code game_ec;
     bool extracted = fs::is_regular_file(game_dir / "Minecraft.Windows.exe", game_ec) &&
                      fs::is_regular_file(game_dir / "MicrosoftGame.Config", game_ec);
-    if (!extracted) {
+    if (!extracted || force_reinstall) {
       const fs::path cache_dir = acl_dir(core) / "cache" / "msixvc-native";
       fs::create_directories(cache_dir, game_ec);
       const fs::path account_file = cache_dir / "wam-account.dpapi";
@@ -16803,7 +21421,7 @@ AclResult acl_bedrock_game_install(AclCore* core, const char* request_json) {
     emit_bedrock_stage(core, id, gdk_version, "installing", 98.0, "正在准备启动文件");
     nlohmann::json updated_metadata = {
         {"id", id},
-        {"type", "release"},
+        {"type", version_type},
         {"releaseTime", ""},
         {"runtimeManaged", false},
         {"directInstall", true},
@@ -16848,6 +21466,7 @@ AclResult acl_bedrock_game_install(AclCore* core, const char* request_json) {
   emit_event(core, "bedrock.game.progress", {{"id", id}, {"gdkVersion", final_gdk_version}, {"phase", "installed"},
                                              {"percent", 100.0}, {"downloadedBytes", downloaded_bytes},
                                              {"totalBytes", total_size}, {"mirror", mirror}, {"label", "安装完成"}, {"at", now}});
+  cleanup_guard.completed = true;
   return success({
       {"id", id},
       {"gdkVersion", final_gdk_version},
@@ -17063,13 +21682,14 @@ AclResult acl_catalog_bedrock(AclCore* core, const char* request_json) {
         return !item.is_object() || !item.value("directInstall", false);
       }),
       versions.end());
-  direct_available = false;
+  bool filtered_available = false;
   for (const auto& item : versions) {
     if (item.value("directInstall", false)) {
-      direct_available = true;
+      filtered_available = true;
       break;
     }
   }
+  direct_available = filtered_available;
   return success({
       {"latest", versions.empty() ? "" : versions[0].value("id", "")},
       {"versions", versions},
@@ -17324,7 +21944,8 @@ AclResult acl_cape_select(AclCore* core, const char* request_json) {
   if (!save_config(core, config, error_message)) {
     return failure(kConfigWriteFailed, "CONFIG_WRITE_FAILED", error_message);
   }
-  const bool synced = sync_bedrock_local_skin_pack(core, config);
+  const bool synced = false;
+  cleanup_bedrock_local_skin_pack(core);
   nlohmann::json result = offline_capes_json(core, config);
   result["config"] = config_to_json(config);
   result["bedrockSynced"] = synced;
@@ -17415,7 +22036,8 @@ AclResult acl_cape_import(AclCore* core, const char* request_json) {
   if (!save_config(core, config, error_message)) {
     return failure(kConfigWriteFailed, "CONFIG_WRITE_FAILED", error_message);
   }
-  const bool synced = sync_bedrock_local_skin_pack(core, config);
+  const bool synced = false;
+  cleanup_bedrock_local_skin_pack(core);
   nlohmann::json result = offline_capes_json(core, config);
   result["config"] = config_to_json(config);
   result["imported"] = id;
@@ -17475,7 +22097,7 @@ AclResult acl_cape_remove(AclCore* core, const char* request_json) {
     if (!save_config(core, config, error_message)) {
       return failure(kConfigWriteFailed, "CONFIG_WRITE_FAILED", error_message);
     }
-    sync_bedrock_local_skin_pack(core, config);
+    cleanup_bedrock_local_skin_pack(core);
   }
   nlohmann::json result = offline_capes_json(core, config);
   result["config"] = config_to_json(config);
@@ -18062,6 +22684,10 @@ AclResult acl_account_remove(AclCore* core, const char* request_json) {
     return failure(kInvalidArgument, "INVALID_ARGUMENT", "id is required");
   }
   const std::string id = request["id"].get<std::string>();
+  {
+    std::string ignored_unbind;
+    unbind_microsoft_account_cloud(core, id, ignored_unbind);
+  }
   const std::vector<AccountData> saved = load_saved_accounts(core);
   const AccountData active = load_account(core);
   std::vector<AccountData> remaining;
@@ -18116,11 +22742,11 @@ struct BedrockRuntimeInspection {
   fs::path marker_path;
 };
 
-
-
-
-
-
+// The compatibility layer ships its own launcher (BedrockOnLinux /
+// LeviLauncher). Installing that program is only step one: on first use it
+// still has to link its own Microsoft account and download the game into its
+// data folder. Until that happened `play` / `launch` exits with "No game",
+// which used to surface in ACL as the misleading "exited unexpectedly".
 bool compatibility_has_game_build(const fs::path& directory) {
   std::error_code ec;
   if (!fs::is_directory(directory, ec)) {
@@ -18147,8 +22773,8 @@ bool compatibility_has_game_build(const fs::path& directory) {
     if (level.empty()) {
       break;
     }
-    
-    
+    // Only one more level below the immediate children is needed for the
+    // layouts both launchers produce (build root or Content folder).
     for (const auto& child : level) {
       for (const auto& entry : fs::directory_iterator(child, fs::directory_options::skip_permission_denied, ec)) {
         if (!ec && entry.is_directory(ec) && fs::is_regular_file(entry.path() / "Minecraft.Windows.exe", ec)) {
@@ -18482,19 +23108,19 @@ bool write_bedrock_wrapper(const BedrockRuntimeInspection& inspection, std::stri
   if (plan.platform == "linux") {
     script += "mkdir -p " + quote(data_dir) + " " + quote(data_dir + "/cache/mesa-shaders") + "\n";
     script += "export BOL_HOME=" + quote(data_dir) + "\n";
-    
-    
-    
+    // Prefer the fast FUSE mount when the desktop supports it; only fall
+    // back to extracting the AppImage on every launch in containers or
+    // systems without FUSE.
     script += "if [ ! -e /dev/fuse ] || { ! command -v fusermount3 >/dev/null 2>&1 && ! command -v fusermount >/dev/null 2>&1; } || ! ldconfig -p 2>/dev/null | grep -q 'libfuse.so.2'; then\n";
     script += "  export APPIMAGE_EXTRACT_AND_RUN=1\n";
     script += "fi\n";
-    
-    
+    // Keep Mesa's shader cache in the layer's own data folder so it survives
+    // launcher updates and does not collide with the desktop's caches.
     script += "export MESA_SHADER_CACHE_DIR=" + quote(data_dir + "/cache/mesa-shaders") + "\n";
     script += "export MESA_DISK_CACHE_SINGLE_FILE=1\n";
-    
-    
-    
+    // Use Feral GameMode when the daemon is actually available: it raises the
+    // CPU governor and scheduler priority for the game for a smoother frame
+    // time. Desktops without it run the launcher directly with no warning.
     script += "if [ -S /run/gamemode.socket ] && command -v gamemoderun >/dev/null 2>&1; then\n";
     script += "  exec gamemoderun " + quote(entry) + " \"$@\"\n";
     script += "fi\n";
@@ -18504,8 +23130,8 @@ bool write_bedrock_wrapper(const BedrockRuntimeInspection& inspection, std::stri
     script += "export HOME=" + quote(data_dir + "/home") + "\n";
     script += "export APPDATA=" + quote(data_dir + "/appdata") + "\n";
     script += "export LOCALAPPDATA=" + quote(data_dir + "/localappdata") + "\n";
-    
-    
+    // App Nap and idle sleep throttle background GPU work on macOS; tie a
+    // caffeinate assertion to this process so it ends with the game.
     script += "if command -v caffeinate >/dev/null 2>&1; then\n";
     script += "  caffeinate -i -w $$ >/dev/null 2>&1 &\n";
     script += "fi\n";
@@ -19060,11 +23686,11 @@ void rewrite_json_prefix(nlohmann::json& value, const std::string& old_prefix, c
 }
 
 void rewrite_compat_settings_paths(const fs::path& new_data_dir, const fs::path& old_data_dir) {
-  
-  
-  
-  
-  
+  // BedrockOnLinux keeps the absolute game_dir (and optionally a custom
+  // engine location) in settings.json, plus a `content` symlink into the
+  // selected build. After the data folder moves under a new version
+  // directory those paths still name the removed folder, and play would
+  // report "No game". Point every recorded path at the new home.
   std::error_code ec;
   const std::string old_prefix = path_utf8(old_data_dir);
   const std::string new_prefix = path_utf8(new_data_dir);
@@ -19124,10 +23750,10 @@ bool move_compat_runtime_data(const fs::path& source_dir, const fs::path& target
   const fs::path target = target_dir / data_dir_name;
   fs::remove_all(target, ec);
   ec.clear();
-  
-  
-  
-  
+  // Same parent folder in every normal install, so moving the data folder is
+  // an instant rename. Keep a recursive copy as the fallback for filesystems
+  // that refuse it; either way the downloaded game, Wine prefix and the
+  // compatibility layer's own Microsoft session survive an update.
   fs::rename(source, target, ec);
   if (!ec) {
     rewrite_compat_settings_paths(target, source);
@@ -19136,7 +23762,7 @@ bool move_compat_runtime_data(const fs::path& source_dir, const fs::path& target
   ec.clear();
   fs::copy(source, target, fs::copy_options::recursive | fs::copy_options::copy_symlinks, ec);
   if (ec) {
-    
+    // If the copy stopped halfway, the complete original is still in place.
     std::error_code cleanup_ec;
     fs::remove_all(target, cleanup_ec);
     error_message = "无法迁移兼容层数据目录：" + ec.message();
@@ -19270,9 +23896,9 @@ bool install_bedrock_runtime_impl(AclCore* core, bool force, nlohmann::json& pay
   ec.clear();
   const bool old_wrapper_existed = fs::is_regular_file(inspection.wrapper_path, ec);
   const std::string old_wrapper_content = old_wrapper_existed ? read_text_limited(inspection.wrapper_path, 1024 * 1024) : "";
-  
-  
-  
+  // Where the previous installation's data lives: a same-folder repair was
+  // renamed to backup_dir above, an upgrade from an older version folder is
+  // still in previous_install_dir.
   fs::path legacy_data_source;
   if (moved_existing) {
     legacy_data_source = backup_dir;
@@ -19395,8 +24021,8 @@ AclResult acl_bedrock_compatibility(AclCore* core, const char* request_json) {
 long long open_compatibility_manager(const BedrockRuntimeInspection& inspection, std::string& error_message) {
   std::vector<std::string> args;
   if (inspection.plan.platform == "linux") {
-    
-    
+    // BedrockOnLinux opens its own window when no subcommand is given; pass
+    // "gui" explicitly so it never falls through to a command line mode.
     args.push_back("gui");
   }
   return spawn_detached(path_utf8(inspection.wrapper_path), args, path_utf8(inspection.install_dir), error_message);
@@ -19692,7 +24318,7 @@ AclResult acl_launch_prepare(AclCore* core, const char* request_json) {
     }
     if (!selected_executable) {
       return failure(kBedrockNotInstalled, "BEDROCK_NOT_INSTALLED",
-                     "基岩版尚未安装，请选择支持启动器内安装的 UWP 版本安装");
+                     "基岩版尚未安装，请先下载安装基岩版");
     }
 #endif
     BedrockRuntimeInspection compatibility = inspect_bedrock_runtime(core);
@@ -19837,7 +24463,7 @@ AclResult acl_java_prepare(AclCore* core, const char* request_json) {
   if (!parse_object(request_json, request, error)) {
     return error;
   }
-  if (!reject_unknown_keys(request, {"username", "quickPlayMultiplayer", "quickPlaySingleplayer"}, error)) {
+  if (!reject_unknown_keys(request, {"username", "quickPlayMultiplayer", "quickPlaySingleplayer", "autoLanHost"}, error)) {
     return error;
   }
   const auto prepared = prepare_java_request(core, request, error);
@@ -19856,7 +24482,7 @@ AclResult acl_java_launch(AclCore* core, const char* request_json) {
   if (!parse_object(request_json, request, error)) {
     return error;
   }
-  if (!reject_unknown_keys(request, {"username", "quickPlayMultiplayer", "quickPlaySingleplayer"}, error)) {
+  if (!reject_unknown_keys(request, {"username", "quickPlayMultiplayer", "quickPlaySingleplayer", "autoLanHost"}, error)) {
     return error;
   }
   const auto prepared = prepare_java_request(core, request, error);
@@ -19890,6 +24516,8 @@ AclResult acl_java_launch(AclCore* core, const char* request_json) {
   optimize_windows_game_process(pid, (*prepared).value("processPriority", "normal"));
   trim_current_process_working_set();
   const std::string launched_version = (*prepared)["version"].get<std::string>();
+  const JavaVersionProfile launched_profile = inspect_java_version_profile(core, launched_version);
+  record_java_launch_presence(core, launched_version, pid, launched_profile);
   emit_event(core, "launch.started", {{"edition", "java"}, {"version", launched_version}, {"pid", pid}});
   auto launch_state = std::make_shared<JavaLaunchState>();
   launch_state->pid = pid;
@@ -20015,6 +24643,31 @@ AclResult acl_java_install(AclCore* core, const char* request_json) {
     fs::remove(base_dir / ".acl-base-only", marker_remove_ec);
   }
   std::vector<std::string> tracked_paths;
+  auto cleanup_tracked_install_files = [&]() {
+    std::error_code tracked_ec;
+    for (const auto& tracked : tracked_paths) {
+      if (tracked.empty()) continue;
+      fs::remove(path_from_utf8(tracked), tracked_ec);
+      tracked_ec.clear();
+      fs::remove(path_from_utf8(tracked + ".part"), tracked_ec);
+      tracked_ec.clear();
+    }
+    tracked_paths.clear();
+    // Remove leftover ranged chunk scratch directories created by this task.
+    if (fs::is_directory(versions_root, tracked_ec)) {
+      const fs::path java_root = versions_root.parent_path();
+      if (fs::is_directory(java_root, tracked_ec)) {
+        for (const auto& entry : fs::directory_iterator(java_root, tracked_ec)) {
+          const std::string name = path_utf8(entry.path().filename());
+          if (name.rfind("acl-chunks-", 0) == 0 || name.rfind("acl-batch-", 0) == 0 ||
+              name.rfind("acl-installer-deps-", 0) == 0) {
+            std::error_code remove_ec;
+            fs::remove_all(entry.path(), remove_ec);
+          }
+        }
+      }
+    }
+  };
   auto cleanup_install = [&](bool remove_new_complete) {
     std::error_code cleanup_ec;
     if (fs::is_directory(versions_root, cleanup_ec)) {
@@ -20040,6 +24693,7 @@ AclResult acl_java_install(AclCore* core, const char* request_json) {
   if (!install_java_version(core, id, summary, error_code, error_key, error_message, &g_java_install_cancel, &tracked_paths)) {
     if (g_java_install_cancel.load() || error_key == "CANCELLED") {
       cleanup_install(true);
+      cleanup_tracked_install_files();
       return failure(kCancelledError, "CANCELLED", "download cancelled");
     }
     cleanup_install(false);
@@ -20049,6 +24703,7 @@ AclResult acl_java_install(AclCore* core, const char* request_json) {
                            &g_java_install_cancel, &tracked_paths, &base_dir)) {
     if (g_java_install_cancel.load() || error_key == "CANCELLED") {
       cleanup_install(true);
+      cleanup_tracked_install_files();
       return failure(kCancelledError, "CANCELLED", "download cancelled");
     }
     cleanup_install(false);
@@ -20056,6 +24711,7 @@ AclResult acl_java_install(AclCore* core, const char* request_json) {
   }
   if (g_java_install_cancel.load()) {
     cleanup_install(true);
+    cleanup_tracked_install_files();
     return failure(kCancelledError, "CANCELLED", "download cancelled");
   }
   if (loader != "vanilla" && !base_complete_before) {
@@ -20085,7 +24741,7 @@ AclResult acl_java_install_cancel(AclCore* core, const char* request_json) {
   if (active) {
     g_java_install_cancel.store(true);
   }
-  for (int attempt = 0; attempt < 400 && g_java_install_busy.load(); ++attempt) {
+  for (int attempt = 0; attempt < 1500 && g_java_install_busy.load(); ++attempt) {
     std::this_thread::sleep_for(std::chrono::milliseconds(40));
   }
   return success({{"cancelled", active}, {"finished", !g_java_install_busy.load()}});
@@ -20281,11 +24937,12 @@ AclResult acl_version_meta_update(AclCore* core, const char* request_json) {
     output = trim_ascii(request[field].get<std::string>());
     return output.size() <= max_length && output.find_first_of("\r\n") == std::string::npos;
   };
+  const bool name_provided = request.contains("name");
   std::string name = entry.value("name", "");
   std::string description = entry.value("description", "");
   std::string icon = entry.value("icon", "");
   std::string category = entry.value("category", "");
-  if (!read_field("name", 64, name) || !read_field("description", 200, description) ||
+  if (!read_field("name", 160, name) || !read_field("description", 200, description) ||
       !read_field("icon", 64, icon) || !read_field("category", 32, category)) {
     return failure(kInvalidArgument, "INVALID_ARGUMENT", "版本信息内容无效");
   }
@@ -20296,16 +24953,205 @@ AclResult acl_version_meta_update(AclCore* core, const char* request_json) {
     }
     favorite = request["favorite"].get<bool>();
   }
-  if (name.empty() && description.empty() && icon.empty() && category.empty() && !favorite) {
+  std::string target_id = id;
+  std::string stored_name = name;
+  if (name_provided) {
+    if (name.empty() || name == id) {
+      target_id = id;
+      stored_name.clear();
+    } else {
+      target_id = name;
+      stored_name.clear();
+    }
+  }
+  if (target_id != id) {
+    if (!valid_version_directory_name(target_id) || target_id.back() == '.' || target_id.back() == ' ') {
+      return failure(kInvalidArgument, "VERSION_NAME_INVALID", "版本名称包含无效字符，请换一个名称");
+    }
+    std::string source_folder = id;
+    for (const auto& version : versions) {
+      if (version.value("id", "") == id) {
+        source_folder = version.value("folder", id);
+        break;
+      }
+    }
+    const fs::path versions_dir = (edition == "java" ? java_dir(core) : bedrock_dir(core)) / "versions";
+    const std::string lower_target = lowercase_ascii(target_id);
+    std::set<std::string> existing_names;
+    for (const auto& version : versions) {
+      if (version.value("id", "") == id) {
+        continue;
+      }
+      existing_names.insert(lowercase_ascii(version.value("id", "")));
+      existing_names.insert(lowercase_ascii(version.value("folder", version.value("id", ""))));
+      const std::string other_custom = lowercase_ascii(trim_ascii(version.value("customName", "")));
+      if (!other_custom.empty()) {
+        existing_names.insert(other_custom);
+      }
+    }
+    for (auto it = map.begin(); it != map.end(); ++it) {
+      if (!it.value().is_object() || it.key() == key) {
+        continue;
+      }
+      if (it.key().rfind(edition + "::", 0) == 0) {
+        const std::string other_custom = lowercase_ascii(trim_ascii(it.value().value("name", "")));
+        if (!other_custom.empty()) {
+          existing_names.insert(other_custom);
+        }
+      }
+    }
+    std::error_code folder_ec;
+    for (const auto& dir_entry : fs::directory_iterator(versions_dir, folder_ec)) {
+      if (folder_ec) {
+        break;
+      }
+      std::error_code type_ec;
+      if (dir_entry.is_directory(type_ec)) {
+        existing_names.insert(lowercase_ascii(path_utf8(dir_entry.path().filename())));
+      }
+    }
+    if (existing_names.count(lower_target) > 0) {
+      return failure(kInvalidArgument, "VERSION_NAME_DUPLICATE", "已存在同名版本，请换一个名称");
+    }
+    const fs::path old_dir = versions_dir / source_folder;
+    const fs::path new_dir = versions_dir / target_id;
+    std::error_code rename_ec;
+    if (!fs::is_directory(old_dir, rename_ec)) {
+      return failure(kVersionNotFound, "VERSION_NOT_FOUND", "版本文件夹不存在");
+    }
+    std::string java_metadata_filename;
+    if (edition == "java") {
+      nlohmann::json old_metadata;
+      fs::path old_metadata_path;
+      if (read_java_version_metadata_file(old_dir, old_metadata, &old_metadata_path)) {
+        java_metadata_filename = path_utf8(old_metadata_path.filename());
+      }
+    }
+    if (fs::exists(new_dir, rename_ec)) {
+      return failure(kInvalidArgument, "VERSION_NAME_DUPLICATE", "已存在同名版本，请换一个名称");
+    }
+    fs::rename(old_dir, new_dir, rename_ec);
+    if (rename_ec) {
+      return failure(kConfigWriteFailed, "VERSION_RENAME_FAILED", "重命名版本文件夹失败，请关闭正在使用该版本的游戏后重试");
+    }
+    auto rename_if_matches = [&](const std::string& old_name, const std::string& new_name) {
+      if (old_name == new_name) {
+        return;
+      }
+      std::error_code file_ec;
+      const fs::path from = new_dir / path_from_utf8(old_name);
+      const fs::path to = new_dir / path_from_utf8(new_name);
+      if (fs::is_regular_file(from, file_ec) && !fs::exists(to, file_ec)) {
+        fs::rename(from, to, file_ec);
+      }
+    };
+    if (edition == "java") {
+      for (const char* ext : {".json", ".jar"}) {
+        rename_if_matches(source_folder + ext, target_id + ext);
+        rename_if_matches(id + ext, target_id + ext);
+      }
+      if (!java_metadata_filename.empty()) {
+        rename_if_matches(java_metadata_filename, target_id + ".json");
+      }
+    }
+    const std::string renamed_meta_path = edition == "java" ? (target_id + ".json") : "version.json";
+    auto update_base_references = [&](nlohmann::json& parsed, bool set_id) {
+      bool changed = false;
+      if (set_id && parsed.contains("id") && parsed["id"].is_string() &&
+          (parsed["id"].get<std::string>() == id || parsed["id"].get<std::string>() == source_folder ||
+           parsed["id"].get<std::string>() == target_id)) {
+        if (parsed["id"].get<std::string>() != target_id) {
+          parsed["id"] = target_id;
+          changed = true;
+        }
+      }
+      for (const char* base_key : {"aclBaseVersion", "inheritsFrom", "clientVersion"}) {
+        if (parsed.contains(base_key) && parsed[base_key].is_string()) {
+          const std::string value = parsed[base_key].get<std::string>();
+          if (value == id || value == source_folder) {
+            parsed[base_key] = target_id;
+            changed = true;
+          }
+        }
+      }
+      return changed;
+    };
+    auto rewrite_json_file = [&](const fs::path& json_path, bool set_id) {
+      std::error_code read_ec;
+      if (!fs::is_regular_file(json_path, read_ec)) {
+        return;
+      }
+      std::ifstream input(json_path, std::ios::binary);
+      nlohmann::json parsed = nlohmann::json::parse(input, nullptr, false);
+      if (parsed.is_discarded() || !parsed.is_object()) {
+        return;
+      }
+      if (update_base_references(parsed, set_id)) {
+        std::string json_error;
+        write_text_atomic_full(json_path, parsed.dump(2) + "\n", json_error);
+      }
+    };
+    if (edition == "java") {
+      std::error_code list_ec;
+      for (const auto& child : fs::directory_iterator(new_dir, list_ec)) {
+        if (list_ec) {
+          break;
+        }
+        if (child.is_regular_file(list_ec) && child.path().extension() == ".json") {
+          rewrite_json_file(child.path(), child.path().filename() == renamed_meta_path);
+        }
+      }
+      // Loader metadata inherits from the base version; keep those links intact.
+      for (const auto& dir_entry : fs::directory_iterator(versions_dir, list_ec)) {
+        if (list_ec) {
+          break;
+        }
+        if (!dir_entry.is_directory(list_ec) || dir_entry.path() == new_dir) {
+          continue;
+        }
+        for (const auto& child : fs::directory_iterator(dir_entry.path(), list_ec)) {
+          if (list_ec) {
+            break;
+          }
+          if (child.is_regular_file(list_ec) && child.path().extension() == ".json") {
+            rewrite_json_file(child.path(), false);
+          }
+        }
+      }
+    } else {
+      rewrite_json_file(new_dir / "version.json", true);
+    }
+    AppConfig config;
+    AclResult config_error{};
+    if (load_config(core, config, config_error)) {
+      bool config_changed = false;
+      if (edition == "java" && config.selectedJavaVersion == id) {
+        config.selectedJavaVersion = target_id;
+        config_changed = true;
+      }
+      if (edition == "bedrock" && config.selectedBedrockVersion == id) {
+        config.selectedBedrockVersion = target_id;
+        config_changed = true;
+      }
+      if (config_changed) {
+        std::string save_error;
+        save_config(core, config, save_error);
+      }
+    }
     map.erase(key);
+  }
+  const std::string target_key = version_meta_key(edition, target_id);
+  if (stored_name.empty() && description.empty() && icon.empty() && category.empty() && !favorite) {
+    map.erase(target_key);
   } else {
-    map[key] = {{"name", name}, {"description", description}, {"favorite", favorite}, {"icon", icon}, {"category", category}};
+    map[target_key] = {{"name", stored_name}, {"description", description}, {"favorite", favorite}, {"icon", icon}, {"category", category}};
   }
   std::string write_error;
   if (!write_text_atomic_full(acl_dir(core) / "version_meta.json", map.dump(2), write_error)) {
     return failure(kConfigWriteFailed, "CONFIG_WRITE_FAILED", write_error);
   }
-  return success({{"meta", version_meta_entry(map, edition, id)}});
+  nlohmann::json result = {{"meta", version_meta_entry(map, edition, target_id)}, {"versionId", target_id}};
+  return success(result);
 }
 
 std::string safe_export_name(const std::string& value) {
@@ -20671,7 +25517,7 @@ AclResult acl_version_export_modpack(AclCore* core, const char* request_json) {
     base_dir = version_game_dir(core, config, id);
     include_dirs = {"mods", "config", "resourcepacks", "shaderpacks"};
   } else {
-    base_dir = bedrock_dir(core) / "com.mojang";
+    base_dir = bedrock_data_dir(core);
     include_dirs = {"behavior_packs", "resource_packs", "skin_packs"};
   }
   std::vector<ZipPendingEntry> entries;
@@ -20875,11 +25721,11 @@ AclResult acl_version_hash(AclCore* core, const char* request_json) {
         target = entry.path() / "Minecraft.Windows.exe";
         break;
       }
-      
-      
-      
-      
-      
+      // Launcher-installed UWP builds keep the downloaded .appx in the
+      // version folder and register it into WindowsApps. There is no
+      // Minecraft.Windows.exe beside it, so the package itself is the real
+      // file to measure and hash. Reading it from metadata avoids flagging
+      // every freshly installed UWP version as missing.
       if (entry_direct_install && !entry_store_install && !entry_package.empty()) {
         const fs::path package_path = entry.path() / entry_package;
         if (fs::is_regular_file(package_path, ec)) {
@@ -20909,8 +25755,8 @@ AclResult acl_version_hash(AclCore* core, const char* request_json) {
         }
       }
       if (target.empty() && fs::is_regular_file(metadata, ec)) {
-        
-        
+        // Store-encrypted packages are registered from the Store cache and
+        // only metadata lives here; the folder size is still valid to report.
         target = metadata;
       }
       break;
@@ -21338,7 +26184,7 @@ int parse_modbay_pages(const std::string& html) {
 }
 
 nlohmann::json bedrock_addon_list_payload(const AclCore* core) {
-  const fs::path base = bedrock_dir(core) / "com.mojang";
+  const fs::path base = bedrock_data_dir(core);
   const std::vector<std::pair<std::string, std::string>> roots = {
       {"resource", "resource_packs"},
       {"behavior", "behavior_packs"},
@@ -21355,6 +26201,9 @@ nlohmann::json bedrock_addon_list_payload(const AclCore* core) {
     }
     for (const auto& entry : fs::directory_iterator(root, ec)) {
       if (ec || !entry.is_directory(ec)) {
+        continue;
+      }
+      if (item.first == "skin" && lowercase_ascii(path_utf8(entry.path().filename())) == "acl-local") {
         continue;
       }
       const fs::path manifest_path = entry.path() / "manifest.json";
@@ -21799,7 +26648,7 @@ AclResult acl_bedrock_addon_remove(AclCore* core, const char* request_json) {
   else if (kind == "behavior") root_name = "behavior_packs";
   else if (kind == "skin") root_name = "skin_packs";
   else return failure(kInvalidArgument, "INVALID_ARGUMENT", "kind is invalid");
-  const fs::path target = bedrock_dir(core) / "com.mojang" / root_name / folder;
+  const fs::path target = bedrock_data_dir(core) / root_name / folder;
   std::error_code ec;
   if (!fs::is_directory(target, ec)) {
     return failure(kInvalidArgument, "ADDON_NOT_FOUND", "基岩版资源不存在");
@@ -21868,6 +26717,78 @@ AclResult acl_bedrock_cape_select(AclCore* core, const char* request_json) {
   }
   const bool synced = sync_bedrock_local_skin_pack(core, config);
   return success({{"config", config_to_json(config)}, {"bedrockCapeId", id}, {"synced", synced}});
+}
+
+AclResult acl_bedrock_skin_save(AclCore* core, const char* request_json) {
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error) ||
+      !reject_unknown_keys(request, {"id", "dataUrl", "model"}, error)) {
+    return error;
+  }
+  AppConfig config;
+  if (!load_config(core, config, error)) {
+    return error;
+  }
+  std::error_code ec;
+  const fs::path storage = java_skin_storage_dir(core);
+  const std::string id = trim_ascii(request.value("id", ""));
+  if (id.empty()) {
+    config.bedrockSkinId.clear();
+    std::string save_error;
+    if (!save_config(core, config, save_error)) {
+      return failure(kConfigWriteFailed, "CONFIG_WRITE_FAILED", save_error);
+    }
+    fs::remove(storage / "bedrock-current.png", ec);
+    ec.clear();
+    fs::remove(storage / "bedrock-model.txt", ec);
+    cleanup_bedrock_local_skin_pack(core);
+    return success({{"config", config_to_json(config)}, {"saved", false}, {"cleared", true}, {"synced", false}});
+  }
+  if (id.size() > 64 || !find_skin(core, id).has_value()) {
+    return failure(kSkinNotFound, "SKIN_NOT_FOUND", "皮肤不存在");
+  }
+  if (!request.contains("dataUrl") || !request["dataUrl"].is_string()) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "dataUrl is required");
+  }
+  std::string model = "wide";
+  if (request.contains("model")) {
+    if (!request["model"].is_string()) {
+      return failure(kInvalidArgument, "INVALID_ARGUMENT", "model must be wide or slim");
+    }
+    model = request["model"].get<std::string>();
+  }
+  if (model != "wide" && model != "slim") {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "model must be wide or slim");
+  }
+  const std::string data_url = request["dataUrl"].get<std::string>();
+  const std::string prefix = "data:image/png;base64,";
+  if (data_url.rfind(prefix, 0) != 0 || data_url.size() > 1024 * 1024) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "仅支持不超过 512 KB 的 64x64 或 64x32 PNG 皮肤");
+  }
+  std::vector<std::uint8_t> bytes;
+  if (!base64_decode_std(data_url.substr(prefix.size()), bytes) || !skin_png_bytes_valid(bytes)) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "仅支持不超过 512 KB 的 64x64 或 64x32 PNG 皮肤");
+  }
+  fs::create_directories(storage, ec);
+  if (ec || !write_binary_file(storage / "bedrock-current.png", bytes)) {
+    return failure(kInternalError, "INTERNAL_ERROR", "无法保存基岩皮肤文件");
+  }
+  {
+    std::ofstream output(storage / "bedrock-model.txt", std::ios::binary | std::ios::trunc);
+    output << model;
+  }
+  config.bedrockSkinId = id;
+  std::string save_error;
+  if (!save_config(core, config, save_error)) {
+    return failure(kConfigWriteFailed, "CONFIG_WRITE_FAILED", save_error);
+  }
+  cleanup_bedrock_local_skin_pack(core);
+  const bool synced = sync_bedrock_local_skin_pack(core, config);
+  return success({{"config", config_to_json(config)}, {"saved", true}, {"synced", synced}, {"bedrockSkinId", id}});
 }
 
 AclResult acl_bedrock_addon_import(AclCore* core, const char* request_json) {
@@ -21946,7 +26867,7 @@ AclResult acl_bedrock_addon_import(AclCore* core, const char* request_json) {
     }
     if (folder.empty()) folder = "pack";
     if (folder.size() > 64) folder.resize(64);
-    const fs::path root = bedrock_dir(core) / "com.mojang" / root_name;
+    const fs::path root = bedrock_data_dir(core) / root_name;
     fs::create_directories(root, ec);
     fs::path target = root / folder;
     int suffix = 2;
@@ -22049,8 +26970,8 @@ AclResult acl_bedrock_resource_install(AclCore* core, const char* request_json) 
 #ifdef _WIN32
 std::vector<DWORD> find_bedrock_process_ids();
 
-
-
+// GDK builds (MicrosoftGame.Config + Minecraft.Windows.exe) run directly like any desktop game.
+// Only legacy UWP builds need package registration. Returns the directory that contains the exe.
 fs::path bedrock_direct_game_dir(const fs::path& version_dir, fs::path* executable_out = nullptr) {
   std::error_code ec;
   for (const fs::path& candidate_dir : {version_dir / "game", version_dir}) {
@@ -22104,7 +27025,7 @@ bool repair_bedrock_gdk_install(AclCore* core, const fs::path& version_dir, cons
       std::string extract_raw;
       if (run_msixvc_extract_stream(core, id, gdk_version, package_path, staging_dir, extract_raw)) {
         if (!fs::is_regular_file(staging_dir / "MicrosoftGame.Config", ec)) {
-          extract_error = "解包结果不完整，请重新下载并安装此版本";
+          extract_error = "安装结果不完整，请重新下载并安装此版本";
           fs::remove_all(staging_dir, ec);
           break;
         }
@@ -22129,12 +27050,12 @@ bool repair_bedrock_gdk_install(AclCore* core, const fs::path& version_dir, cons
       break;
     }
     if (!extracted) {
-      error_out = extract_error.empty() ? "游戏文件解包失败，请重新下载并安装此版本" : extract_error;
+      error_out = extract_error.empty() ? "游戏文件安装失败，请重新下载并安装此版本" : extract_error;
       return false;
     }
   }
-  
-  
+  // GDK versions launch Minecraft.Windows.exe directly. No Appx registration and no developer
+  // mode are needed; UWP packages are handled by the legacy branch in acl_bedrock_launch.
   family_out = metadata.value("packageFamilyName", family_out);
   metadata["extracted"] = true;
   metadata["directInstall"] = true;
@@ -22239,7 +27160,9 @@ bool launch_bedrock_packaged_target(const std::string& app_user_model_id, const 
 }
 
 void set_acl_process_memory_and_power(HANDLE process, bool background_launcher) {
-  const auto set_process_information = resolve_set_process_information();
+  HMODULE kernel = GetModuleHandleW(L"kernel32.dll");
+  const auto set_process_information =
+      kernel == nullptr ? nullptr : reinterpret_cast<AclSetProcessInformationFn>(GetProcAddress(kernel, "SetProcessInformation"));
   if (set_process_information == nullptr) {
     return;
   }
@@ -22258,7 +27181,7 @@ void enter_launcher_background_while_bedrock_runs() {
   }
   std::thread([]() {
     while (true) {
-      std::this_thread::sleep_for(std::chrono::seconds(3));
+      std::this_thread::sleep_for(std::chrono::seconds(5));
       if (find_bedrock_process_ids().empty()) {
         break;
       }
@@ -22281,8 +27204,344 @@ void schedule_bedrock_process_optimization(long long primary_pid, const std::str
     }
   }).detach();
 }
+
+struct BedrockWindowSearch {
+  const std::vector<DWORD>* pids = nullptr;
+  HWND best = nullptr;
+  long long best_area = 0;
+};
+
+BOOL CALLBACK find_bedrock_game_window_proc(HWND window, LPARAM lparam) {
+  auto* search = reinterpret_cast<BedrockWindowSearch*>(lparam);
+  if (search == nullptr || search->pids == nullptr) {
+    return TRUE;
+  }
+  DWORD pid = 0;
+  GetWindowThreadProcessId(window, &pid);
+  if (std::find(search->pids->begin(), search->pids->end(), pid) == search->pids->end()) {
+    return TRUE;
+  }
+  if (!IsWindowVisible(window) || GetWindow(window, GW_OWNER) != nullptr) {
+    return TRUE;
+  }
+  wchar_t cls[128] = {0};
+  GetClassNameW(window, cls, 128);
+  if (lstrcmpW(cls, L"ApplicationFrameWindow") == 0 || lstrcmpW(cls, L"ConsoleWindowClass") == 0 ||
+      lstrcmpW(cls, L"Progman") == 0 || lstrcmpW(cls, L"Shell_TrayWnd") == 0) {
+    return TRUE;
+  }
+  RECT rect{};
+  if (!GetWindowRect(window, &rect)) {
+    return TRUE;
+  }
+  const long long width = static_cast<long long>(rect.right - rect.left);
+  const long long height = static_cast<long long>(rect.bottom - rect.top);
+  if (width < 320 || height < 200) {
+    return TRUE;
+  }
+  wchar_t title[128] = {0};
+  GetWindowTextW(window, title, 128);
+  if (title[0] == L'\0' && (width < 640 || height < 360)) {
+    return TRUE;
+  }
+  const long long area = width * height;
+  if (area > search->best_area) {
+    search->best_area = area;
+    search->best = window;
+  }
+  return TRUE;
+}
+
+void apply_bedrock_window_size(HWND window, int width, int height, bool fullscreen) {
+  if (window == nullptr || !IsWindow(window)) {
+    return;
+  }
+  if (fullscreen) {
+    if (IsIconic(window)) {
+      ShowWindow(window, SW_RESTORE);
+    }
+    ShowWindow(window, SW_MAXIMIZE);
+    return;
+  }
+  if (IsIconic(window) || IsZoomed(window)) {
+    ShowWindow(window, SW_RESTORE);
+  }
+  RECT window_rect{};
+  RECT client_rect{};
+  if (!GetWindowRect(window, &window_rect) || !GetClientRect(window, &client_rect)) {
+    return;
+  }
+  const int frame_width =
+      std::max(0, static_cast<int>((window_rect.right - window_rect.left) - (client_rect.right - client_rect.left)));
+  const int frame_height =
+      std::max(0, static_cast<int>((window_rect.bottom - window_rect.top) - (client_rect.bottom - client_rect.top)));
+  int outer_width = width + frame_width;
+  int outer_height = height + frame_height;
+  int x = 0;
+  int y = 0;
+  const HMONITOR monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+  MONITORINFO info{};
+  info.cbSize = sizeof(info);
+  if (GetMonitorInfoW(monitor, &info)) {
+    const RECT work = info.rcWork;
+    const int work_width = static_cast<int>(work.right - work.left);
+    const int work_height = static_cast<int>(work.bottom - work.top);
+    outer_width = std::min(outer_width, work_width);
+    outer_height = std::min(outer_height, work_height);
+    x = static_cast<int>(work.left) + (work_width - outer_width) / 2;
+    y = static_cast<int>(work.top) + (work_height - outer_height) / 2;
+  }
+  SetWindowPos(window, nullptr, x, y, outer_width, outer_height,
+               SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+}
+
+void schedule_bedrock_window_resize(long long primary_pid, const std::string& mode, int width, int height) {
+  (void)primary_pid;
+  const bool fullscreen = mode == "fullscreen";
+  const int target_width = mode == "default" ? 1280 : std::clamp(width, 320, 7680);
+  const int target_height = mode == "default" ? 720 : std::clamp(height, 240, 4320);
+  std::thread([fullscreen, target_width, target_height]() {
+    if (HMODULE user32 = GetModuleHandleW(L"user32.dll")) {
+      using SetThreadDpiAwarenessContextFn = HANDLE(WINAPI*)(HANDLE);
+      auto set_context = reinterpret_cast<SetThreadDpiAwarenessContextFn>(
+          GetProcAddress(user32, "SetThreadDpiAwarenessContext"));
+      if (set_context != nullptr) {
+        set_context(reinterpret_cast<HANDLE>(static_cast<INT_PTR>(-4)));
+      }
+    }
+    HWND target = nullptr;
+    int resize_count = 0;
+    int stable_checks = 0;
+    bool saw_process = false;
+    const auto started = std::chrono::steady_clock::now();
+    const auto deadline = started + std::chrono::seconds(45);
+    while (std::chrono::steady_clock::now() < deadline) {
+      const std::vector<DWORD> pids = find_bedrock_process_ids();
+      if (pids.empty()) {
+        if (saw_process) {
+          break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        continue;
+      }
+      saw_process = true;
+      if (target == nullptr || !IsWindow(target) || !IsWindowVisible(target)) {
+        BedrockWindowSearch search;
+        search.pids = &pids;
+        EnumWindows(find_bedrock_game_window_proc, reinterpret_cast<LPARAM>(&search));
+        if (search.best == nullptr) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(120));
+          continue;
+        }
+        target = search.best;
+        resize_count = 0;
+        stable_checks = 0;
+      }
+      if (fullscreen) {
+        if (resize_count == 0) {
+          apply_bedrock_window_size(target, 0, 0, true);
+          resize_count = 1;
+          stable_checks = 0;
+        } else {
+          ++stable_checks;
+          if (stable_checks >= 6) {
+            break;
+          }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(350));
+        continue;
+      }
+      RECT client{};
+      if (!GetClientRect(target, &client)) {
+        target = nullptr;
+        std::this_thread::sleep_for(std::chrono::milliseconds(120));
+        continue;
+      }
+      const int client_width = static_cast<int>(client.right - client.left);
+      const int client_height = static_cast<int>(client.bottom - client.top);
+      if (client_width < target_width - 2 || client_width > target_width + 2 || client_height < target_height - 2 ||
+          client_height > target_height + 2) {
+        apply_bedrock_window_size(target, target_width, target_height, false);
+        ++resize_count;
+        stable_checks = 0;
+        if (resize_count > 12) {
+          break;
+        }
+      } else {
+        ++stable_checks;
+        if (stable_checks >= 4) {
+          break;
+        }
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(350));
+    }
+  }).detach();
+}
 }
 #endif
+
+std::string percent_decode_loose(const std::string& value) {
+  std::string out;
+  out.reserve(value.size());
+  auto hex = [](char ch) -> int {
+    if (ch >= '0' && ch <= '9') return ch - '0';
+    if (ch >= 'a' && ch <= 'f') return ch - 'a' + 10;
+    if (ch >= 'A' && ch <= 'F') return ch - 'A' + 10;
+    return -1;
+  };
+  for (std::size_t i = 0; i < value.size(); ++i) {
+    if (value[i] == '%' && i + 2 < value.size()) {
+      const int hi = hex(value[i + 1]);
+      const int lo = hex(value[i + 2]);
+      if (hi >= 0 && lo >= 0) {
+        out.push_back(static_cast<char>((hi << 4) | lo));
+        i += 2;
+        continue;
+      }
+    }
+    out.push_back(value[i]);
+  }
+  return out;
+}
+
+std::string bedrock_server_from_uri(const std::string& uri) {
+  const std::size_t query = uri.find('?');
+  if (query == std::string::npos) return {};
+  const std::string query_text = uri.substr(query + 1);
+  std::string host;
+  std::string port;
+  std::size_t start = 0;
+  while (start <= query_text.size()) {
+    std::size_t end = query_text.find('&', start);
+    if (end == std::string::npos) end = query_text.size();
+    const std::string pair = query_text.substr(start, end - start);
+    const std::size_t eq = pair.find('=');
+    if (eq != std::string::npos) {
+      const std::string key = lowercase_ascii(pair.substr(0, eq));
+      const std::string value = trim_ascii(percent_decode_loose(pair.substr(eq + 1)));
+      if (key == "serverurl" || key == "server") {
+        host = value;
+      } else if (key == "serverport") {
+        port = value;
+      }
+    }
+    if (end == query_text.size()) break;
+    start = end + 1;
+  }
+  if (host.empty()) return {};
+  if (host.find(':') != std::string::npos && host.front() != '[') {
+    const std::size_t colon = host.rfind(':');
+    if (port.empty() && colon != std::string::npos && colon + 1 < host.size()) {
+      port = host.substr(colon + 1);
+    }
+    host = host.substr(0, colon);
+  }
+  if (port.empty()) port = "19132";
+  if (host.find(':') != std::string::npos && host.front() != '[') {
+    host = "[" + host + "]";
+  }
+  return host + ":" + port;
+}
+
+bool parse_bedrock_server_address(const std::string& raw, std::string& host, std::string& port) {
+  std::string value = trim_ascii(raw);
+  if (value.size() > 128 || value.find_first_of("\r\n\t\0") != std::string::npos) return false;
+  if (value.rfind("minecraft://", 0) == 0) {
+    value = bedrock_server_from_uri(value);
+  }
+  if (value.empty()) return false;
+  if (value.front() == '[') {
+    const std::size_t close = value.find(']');
+    if (close == std::string::npos) return false;
+    host = value.substr(1, close - 1);
+    port = "19132";
+    if (close + 1 < value.size() && value[close + 1] == ':' && close + 2 < value.size()) {
+      port = value.substr(close + 2);
+    }
+  } else {
+    const std::size_t colon = value.rfind(':');
+    if (colon != std::string::npos && value.find(':') == colon) {
+      host = value.substr(0, colon);
+      port = value.substr(colon + 1);
+    } else {
+      host = value;
+      port = "19132";
+    }
+  }
+  if (host.empty() || host.size() > 100 || port.empty() || port.size() > 5) return false;
+  for (const char ch : host) {
+    if (static_cast<unsigned char>(ch) <= 0x20 || ch == '/' || ch == '\\' || ch == '?') return false;
+  }
+  int port_number = 0;
+  for (const char ch : port) {
+    if (ch < '0' || ch > '9') return false;
+    port_number = port_number * 10 + (ch - '0');
+  }
+  return port_number >= 1 && port_number <= 65535;
+}
+
+bool inject_bedrock_external_server(const AclCore* core, const std::string& raw_room, std::string& error_message) {
+  std::string host;
+  std::string port;
+  if (!parse_bedrock_server_address(raw_room, host, port)) {
+    error_message = "房间地址无效";
+    return false;
+  }
+  std::vector<fs::path> roots;
+  collect_bedrock_com_mojang_roots(core, roots);
+  bool wrote = false;
+  for (const auto& root : roots) {
+    std::error_code ec;
+    if (!fs::is_directory(root, ec)) continue;
+    const fs::path dir = root / "minecraftpe";
+    fs::create_directories(dir, ec);
+    if (ec) continue;
+    const fs::path file = dir / "external_servers.txt";
+    std::string existing;
+    if (fs::is_regular_file(file, ec)) {
+      std::ifstream input(file, std::ios::binary);
+      existing.assign((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+    }
+    bool already = false;
+    int max_index = 0;
+    std::istringstream stream(existing);
+    std::string line;
+    while (std::getline(stream, line)) {
+      if (!line.empty() && line.back() == '\r') line.pop_back();
+      const std::size_t last = line.rfind(':');
+      if (last == std::string::npos || last == 0) continue;
+      const std::size_t prev = line.rfind(':', last - 1);
+      if (prev == std::string::npos || prev == 0) continue;
+      const std::size_t prev2 = line.rfind(':', prev - 1);
+      if (prev2 == std::string::npos) continue;
+      const std::string line_host = trim_ascii(line.substr(prev2 + 1, prev - prev2 - 1));
+      const std::string line_port = trim_ascii(line.substr(prev + 1, last - prev - 1));
+      if (lowercase_ascii(line_host) == lowercase_ascii(host) && line_port == port) {
+        already = true;
+      }
+      try {
+        max_index = std::max(max_index, std::stoi(line.substr(0, line.find(':'))));
+      } catch (...) {
+      }
+    }
+    if (already) {
+      wrote = true;
+      continue;
+    }
+    if (!existing.empty() && existing.back() != '\n') existing.push_back('\n');
+    existing += std::to_string(max_index + 1) + ":ACL 好友房间:" + host + ":" + port + ":" +
+                std::to_string(epoch_seconds_now()) + "\n";
+    if (!write_text_file_utf8(file, existing)) {
+      error_message = "无法写入基岩版服务器列表";
+      continue;
+    }
+    wrote = true;
+  }
+  if (!wrote) {
+    error_message = "未找到可用的基岩版数据目录";
+  }
+  return wrote;
+}
 
 AclResult acl_bedrock_launch(AclCore* core, const char* request_json) {
   if (core == nullptr) {
@@ -22309,12 +27568,30 @@ AclResult acl_bedrock_launch(AclCore* core, const char* request_json) {
     }
 
   }
+  std::string bedrock_join_room;
+  if (!launch_uri.empty()) {
+    bedrock_join_room = bedrock_server_from_uri(launch_uri);
+    std::string parsed_host;
+    std::string parsed_port;
+    if (bedrock_join_room.empty() || !parse_bedrock_server_address(bedrock_join_room, parsed_host, parsed_port)) {
+      return failure(kInvalidArgument, "INVALID_ARGUMENT", "uri 缺少有效的服务器地址");
+    }
+    bedrock_join_room = parsed_host + ":" + parsed_port;
+  }
   AppConfig config;
   if (!load_config(core, config, error)) {
     return error;
   }
   if (config.selectedBedrockVersion.empty()) {
     return failure(kVersionNotSelected, "VERSION_NOT_SELECTED", "请先选择基岩版版本");
+  }
+  BedrockSkinLease skin_lease;
+  {
+    std::vector<fs::path> skin_roots;
+    collect_bedrock_com_mojang_roots(core, skin_roots);
+    if (sync_bedrock_local_skin_pack(core, config)) {
+      skin_lease.arm(std::move(skin_roots));
+    }
   }
   const AccountData account = load_account(core);
   if (!account.linked) {
@@ -22376,15 +27653,19 @@ AclResult acl_bedrock_launch(AclCore* core, const char* request_json) {
     }
   }
   if (!direct_game_dir.empty()) {
-    
-    
-    
+    // GDK builds run Minecraft.Windows.exe directly from the version folder, like
+    // BedrockBoot: install Gaming Services and GameInput first, then launch the
+    // game through ShellExecuteEx with the game folder as its working directory.
+    std::string dependency_error;
+    if (!ensure_bedrock_gdk_dependencies(found_dir, direct_game_dir, dependency_error)) {
+      return failure(kBedrockNotInstalled, "BEDROCK_DEPENDENCY_MISSING", dependency_error);
+    }
     apply_windows_gpu_preference(path_utf8(direct_executable), config.useHighPerformanceGpu);
     std::vector<std::string> launch_args;
     if (!launch_uri.empty()) {
       launch_args.push_back(launch_uri);
     }
-    pid = spawn_detached(path_utf8(direct_executable), launch_args, path_utf8(direct_game_dir), message);
+    pid = spawn_shell_detached(path_utf8(direct_executable), launch_args, path_utf8(direct_game_dir), message);
   } else {
     if (!metadata_valid) {
       return failure(kBedrockNotInstalled, "BEDROCK_NOT_INSTALLED", "未安装基岩版");
@@ -22412,14 +27693,14 @@ AclResult acl_bedrock_launch(AclCore* core, const char* request_json) {
         }
         pid = spawn_detached(path_utf8(extracted_exe), launch_args, path_utf8(found_dir / "game"), message);
       } else {
-        
+        // Legacy UWP package (AppxManifest.xml, no MicrosoftGame.Config).
         if (package_name.empty() || !fs::is_regular_file(found_dir / package_name, ec)) {
           return failure(kBedrockNotInstalled, "BEDROCK_NOT_INSTALLED", "基岩版文件不完整，请重新下载安装");
         }
         std::string preparation_error;
         if (!repair_bedrock_gdk_install(core, found_dir, id, metadata, preparation_error, family_name)) {
           return failure(kBedrockNotInstalled, "BEDROCK_NOT_INSTALLED",
-                         preparation_error.empty() ? "该版本尚未完成解包注册，请重新下载安装或重试" : preparation_error);
+                         preparation_error.empty() ? "该版本尚未安装完成，请重新下载安装或重试" : preparation_error);
         }
         if (!bedrock_direct_game_dir(found_dir, &direct_executable).empty()) {
           apply_windows_gpu_preference(path_utf8(direct_executable), config.useHighPerformanceGpu);
@@ -22462,11 +27743,8 @@ AclResult acl_bedrock_launch(AclCore* core, const char* request_json) {
       if (!launch_bedrock_packaged_target(family_name + "!" + application_id,
                                           "shell:AppsFolder\\" + family_name + "!" + application_id, found_dir, pids_before,
                                           pid, activation_error)) {
-        const bool preview_family = family_name.find("MinecraftWindowsBeta") != std::string::npos;
         return failure(kLaunchFailed, "BEDROCK_ACTIVATION_FAILED",
-                       preview_family
-                           ? "无法激活预览版：此版本需要 Microsoft Store 的 Minecraft Preview 许可，请先在 Microsoft Store 获取 Minecraft Preview，之后即可从启动器直接启动"
-                           : "无法启动基岩版：系统未授予此版本的 Microsoft Store 许可，或应用激活被系统策略阻止");
+                       "无法启动基岩版：应用激活失败，请重新安装此版本后重试");
       }
     }
   }
@@ -22506,19 +27784,29 @@ AclResult acl_bedrock_launch(AclCore* core, const char* request_json) {
                          ? "首次使用兼容层需要先完成设置：已打开兼容层窗口，请登录微软账号并下载游戏，完成后返回启动器再次启动"
                          : "首次使用兼容层需要先完成设置：请打开兼容层，登录微软账号并下载游戏，完成后返回启动器再次启动");
     }
+    if (!bedrock_join_room.empty()) {
+      std::string server_error;
+      if (!inject_bedrock_external_server(core, bedrock_join_room, server_error)) {
+        return failure(kLaunchFailed, "LAUNCH_FAILED", server_error.empty() ? "无法添加基岩版服务器" : server_error);
+      }
+    }
     pid = spawn_detached(path_utf8(compatibility.wrapper_path), compatibility.plan.launchArgs, path_utf8(found_dir), message);
   }
 #endif
   if (pid < 0) {
     return failure(kLaunchFailed, "LAUNCH_FAILED", message);
   }
+  skin_lease.disarm();
+  schedule_bedrock_local_skin_cleanup(skin_lease.roots, pid);
 #ifdef _WIN32
   schedule_bedrock_process_optimization(pid, config.processPriority, config.useHighPerformanceGpu);
+  schedule_bedrock_window_resize(pid, config.bedrockWindowMode, config.bedrockWindowWidth, config.bedrockWindowHeight);
   enter_launcher_background_while_bedrock_runs();
 #else
   optimize_windows_game_process(pid, config.processPriority, config.useHighPerformanceGpu);
   trim_current_process_working_set();
 #endif
+  record_bedrock_launch_presence(core, id, pid);
   emit_event(core, "launch.started", {{"edition", "bedrock"}, {"version", id}, {"pid", pid},
                                       {"compatibilityMode", compatibility_mode}});
   nlohmann::json launched = {
@@ -22534,7 +27822,132 @@ AclResult acl_bedrock_launch(AclCore* core, const char* request_json) {
     launched["wrapperPath"] = path_utf8(compatibility.wrapper_path);
 #endif
   }
+  if (!bedrock_join_room.empty()) {
+#ifdef _WIN32
+    launched["joinMode"] = "uri";
+#else
+    launched["joinMode"] = "server_list";
+    launched["joinServer"] = bedrock_join_room;
+#endif
+  }
   return success(launched);
+}
+
+
+AclResult acl_network_local_address(AclCore* core, const char* request_json) {
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error) || !reject_unknown_keys(request, {}, error)) {
+    return error;
+  }
+  auto score_ipv4 = [](const std::string& ip, bool virtual_adapter) {
+    int score = 0;
+    if (ip.rfind("192.168.", 0) == 0) {
+      score = 300;
+    } else if (ip.rfind("10.", 0) == 0) {
+      score = 200;
+    } else if (ip.rfind("172.", 0) == 0 && ip.size() > 6) {
+      const int second = std::atoi(ip.substr(4, ip.find('.', 4) - 4).c_str());
+      score = (second >= 16 && second <= 31) ? 200 : 50;
+    } else {
+      score = 20;
+    }
+    if (virtual_adapter) {
+      score -= 250;
+    }
+    return score;
+  };
+  std::string address = "127.0.0.1";
+  int best_score = -100000;
+  auto consider = [&](const std::string& candidate, bool virtual_adapter) {
+    if (candidate.empty() || candidate == "0.0.0.0" || candidate.rfind("127.", 0) == 0 ||
+        candidate.rfind("169.254.", 0) == 0) {
+      return;
+    }
+    const int score = score_ipv4(candidate, virtual_adapter);
+    if (score > best_score) {
+      best_score = score;
+      address = candidate;
+    }
+  };
+  auto looks_virtual_name = [](std::string name) {
+    std::string lower = lowercase_ascii(name);
+    static const char* kMarkers[] = {"vpn", "tap", "tun", "wintun", "wireguard", "clash", "mihomo",
+                                     "tailscale", "zerotier", "virtual", "vmware", "hyper-v", "vethernet",
+                                     "loopback", "bluetooth", "docker", "wsl"};
+    for (const char* marker : kMarkers) {
+      if (lower.find(marker) != std::string::npos) {
+        return true;
+      }
+    }
+    return false;
+  };
+#ifdef _WIN32
+  ensure_network_ready();
+  if (HMODULE iphlp = LoadLibraryW(L"iphlpapi.dll")) {
+    using GetAdaptersAddressesFn = ULONG(WINAPI*)(ULONG, ULONG, PVOID, PIP_ADAPTER_ADDRESSES, PULONG);
+    auto get_adapters = reinterpret_cast<GetAdaptersAddressesFn>(
+        reinterpret_cast<void*>(GetProcAddress(iphlp, "GetAdaptersAddresses")));
+    if (get_adapters != nullptr) {
+      ULONG size = 16 * 1024;
+      std::vector<unsigned char> buffer;
+      ULONG status = ERROR_BUFFER_OVERFLOW;
+      for (int attempt = 0; attempt < 3 && status == ERROR_BUFFER_OVERFLOW; ++attempt) {
+        buffer.resize(size);
+        status = get_adapters(AF_INET, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER,
+                              nullptr, reinterpret_cast<PIP_ADAPTER_ADDRESSES>(buffer.data()), &size);
+      }
+      if (status == NO_ERROR) {
+        for (auto* adapter = reinterpret_cast<PIP_ADAPTER_ADDRESSES>(buffer.data()); adapter != nullptr;
+             adapter = adapter->Next) {
+          if (adapter->OperStatus != IfOperStatusUp || adapter->IfType == IF_TYPE_SOFTWARE_LOOPBACK) {
+            continue;
+          }
+          const bool virtual_adapter =
+              adapter->IfType == IF_TYPE_TUNNEL ||
+              (adapter->Description != nullptr &&
+               looks_virtual_name(path_utf8(std::filesystem::path(adapter->Description))));
+          for (auto* unicast = adapter->FirstUnicastAddress; unicast != nullptr; unicast = unicast->Next) {
+            if (unicast->Address.lpSockaddr == nullptr ||
+                unicast->Address.lpSockaddr->sa_family != AF_INET) {
+              continue;
+            }
+            char ip[INET_ADDRSTRLEN] = {0};
+            auto* sin = reinterpret_cast<sockaddr_in*>(unicast->Address.lpSockaddr);
+            if (inet_ntop(AF_INET, &sin->sin_addr, ip, sizeof(ip)) != nullptr) {
+              consider(ip, virtual_adapter);
+            }
+          }
+        }
+      }
+    }
+    FreeLibrary(iphlp);
+  }
+#else
+  ifaddrs* interfaces = nullptr;
+  if (getifaddrs(&interfaces) == 0) {
+    for (ifaddrs* item = interfaces; item != nullptr; item = item->ifa_next) {
+      if (item->ifa_addr == nullptr || item->ifa_addr->sa_family != AF_INET) {
+        continue;
+      }
+      if ((item->ifa_flags & IFF_UP) == 0 || (item->ifa_flags & IFF_LOOPBACK) != 0) {
+        continue;
+      }
+      char ip[INET_ADDRSTRLEN] = {0};
+      auto* sin = reinterpret_cast<sockaddr_in*>(item->ifa_addr);
+      if (inet_ntop(AF_INET, &sin->sin_addr, ip, sizeof(ip)) == nullptr) {
+        continue;
+      }
+      const bool virtual_adapter = item->ifa_name != nullptr && looks_virtual_name(item->ifa_name);
+      consider(ip, virtual_adapter);
+    }
+    freeifaddrs(interfaces);
+  }
+#endif
+  return success({{"address", address}, {"port", 19132}});
 }
 
 #ifdef _WIN32
@@ -22698,9 +28111,9 @@ long long find_compat_game_process() {
   closedir(directory);
   return found;
 #elif defined(__APPLE__)
-  
-  
-  
+  // LeviLauncher hands the game to a separate host app through `open`, so the
+  // game is not a child of the launcher wrapper. Look for the guest executable
+  // in every process's command line instead.
   FILE* pipe = popen("ps -axww -o pid=,command= 2>/dev/null", "r");
   if (pipe == nullptr) {
     return -1;
@@ -22848,189 +28261,4412 @@ AclResult acl_launch_window_status(AclCore* core, const char* request_json) {
 }
 
 AclResult acl_multiplayer_overview(AclCore* core, const char* request_json) {
-  (void)core;
-  (void)request_json;
-  return failure(kNotImplemented, "NOT_OPEN_SOURCE", "联机服务未开源");
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error)) {
+    return error;
+  }
+  if (!reject_unknown_keys(request, {}, error)) {
+    return error;
+  }
+  nlohmann::json state;
+  std::string message;
+  if (!load_multiplayer_state(core, state, message)) {
+    return failure(kMultiplayerStorageFailed, "MULTIPLAYER_STORAGE_FAILED", message);
+  }
+  return success({
+      {"rooms", state["rooms"]},
+      {"friends", state["friends"]},
+      {"capabilities", multiplayer_capabilities_json()},
+      {"localAddress", local_lan_address()},
+      {"lanPort", 4445},
+  });
 }
 
 AclResult acl_multiplayer_room_save(AclCore* core, const char* request_json) {
-  (void)core;
-  (void)request_json;
-  return failure(kNotImplemented, "NOT_OPEN_SOURCE", "联机服务未开源");
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error)) {
+    return error;
+  }
+  if (!reject_unknown_keys(request, {"id", "name", "edition", "host", "address", "port", "visibility", "note"}, error)) {
+    return error;
+  }
+  if (!request.contains("name") || !request["name"].is_string()) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "name must be a string");
+  }
+  const std::string name = trim_ascii(request["name"].get<std::string>());
+  if (name.empty() || !valid_text_field(name, 64)) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "房间名称需为 1 到 64 字节且不能包含控制字符");
+  }
+  if (!request.contains("edition") || !request["edition"].is_string() ||
+      !valid_edition(request["edition"].get<std::string>())) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "edition must be java or bedrock");
+  }
+  const std::string edition = request["edition"].get<std::string>();
+  std::string host;
+  if (request.contains("host")) {
+    if (!request["host"].is_string()) {
+      return failure(kInvalidArgument, "INVALID_ARGUMENT", "host must be a string");
+    }
+    host = trim_ascii(request["host"].get<std::string>());
+    if (!valid_text_field(host, 48)) {
+      return failure(kInvalidArgument, "INVALID_ARGUMENT", "host must be up to 48 bytes without control characters");
+    }
+  }
+  std::string address;
+  if (request.contains("address")) {
+    if (!request["address"].is_string()) {
+      return failure(kInvalidArgument, "INVALID_ARGUMENT", "address must be a string");
+    }
+    address = trim_ascii(request["address"].get<std::string>());
+    if (address.size() > 255 || has_control_characters(address)) {
+      return failure(kInvalidArgument, "INVALID_ARGUMENT", "address must be up to 255 characters without control characters");
+    }
+    for (const unsigned char ch : address) {
+      const bool allowed = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                           ch == '.' || ch == ':' || ch == '-' || ch == '_';
+      if (!allowed) {
+        return failure(kInvalidArgument, "INVALID_ARGUMENT", "address contains invalid characters");
+      }
+    }
+  }
+  int port = 25565;
+  if (request.contains("port")) {
+    if (!request["port"].is_number_integer()) {
+      return failure(kInvalidArgument, "INVALID_ARGUMENT", "port must be an integer");
+    }
+    port = request["port"].get<int>();
+    if (port < 1 || port > 65535) {
+      return failure(kInvalidArgument, "INVALID_ARGUMENT", "port must be between 1 and 65535");
+    }
+  }
+  std::string visibility = "invite";
+  if (request.contains("visibility")) {
+    if (!request["visibility"].is_string() || !valid_visibility(request["visibility"].get<std::string>())) {
+      return failure(kInvalidArgument, "INVALID_ARGUMENT", "visibility must be public, friends or invite");
+    }
+    visibility = request["visibility"].get<std::string>();
+  }
+  std::string note;
+  if (request.contains("note")) {
+    if (!request["note"].is_string()) {
+      return failure(kInvalidArgument, "INVALID_ARGUMENT", "note must be a string");
+    }
+    note = trim_ascii(request["note"].get<std::string>());
+    if (!valid_text_field(note, 160)) {
+      return failure(kInvalidArgument, "INVALID_ARGUMENT", "note must be up to 160 bytes without control characters");
+    }
+  }
+  nlohmann::json state;
+  std::string message;
+  if (!load_multiplayer_state(core, state, message)) {
+    return failure(kMultiplayerStorageFailed, "MULTIPLAYER_STORAGE_FAILED", message);
+  }
+  nlohmann::json& rooms = state["rooms"];
+  std::optional<std::size_t> existing_index;
+  std::string room_id;
+  if (request.contains("id") && !request["id"].is_null()) {
+    if (!request["id"].is_string() || !valid_room_id(request["id"].get<std::string>())) {
+      return failure(kInvalidArgument, "INVALID_ARGUMENT", "id contains invalid characters");
+    }
+    room_id = request["id"].get<std::string>();
+    for (std::size_t index = 0; index < rooms.size(); ++index) {
+      if (rooms[index].is_object() && rooms[index].value("id", "") == room_id) {
+        existing_index = index;
+        break;
+      }
+    }
+    if (!existing_index.has_value()) {
+      return failure(kRoomNotFound, "ROOM_NOT_FOUND", "房间不存在或已被删除");
+    }
+  }
+  if (existing_index.has_value()) {
+    const nlohmann::json& previous = rooms[*existing_index];
+    if (host.empty() && previous.contains("host") && previous["host"].is_string()) {
+      host = previous["host"].get<std::string>();
+    }
+    if (address.empty() && previous.contains("address") && previous["address"].is_string()) {
+      address = previous["address"].get<std::string>();
+    }
+    if (!request.contains("port") && previous.contains("port") && previous["port"].is_number_integer()) {
+      port = previous["port"].get<int>();
+    }
+    if (!request.contains("visibility") && previous.contains("visibility") && previous["visibility"].is_string()) {
+      visibility = previous["visibility"].get<std::string>();
+    }
+    if (!request.contains("note") && previous.contains("note") && previous["note"].is_string()) {
+      note = previous["note"].get<std::string>();
+    }
+  } else {
+    if (rooms.size() >= 30) {
+      return failure(kInvalidArgument, "INVALID_ARGUMENT", "最多保存 30 个联机房间");
+    }
+    room_id = next_local_id("room");
+  }
+  if (host.empty()) {
+    const AccountData account = load_account(core);
+    host = account.linked && !account.name.empty() ? account.name : "本地玩家";
+  }
+  if (address.empty()) {
+    address = local_lan_address();
+  }
+  const long long now = epoch_seconds_now();
+  long long created_at = now;
+  if (existing_index.has_value()) {
+    const nlohmann::json& previous = rooms[*existing_index];
+    if (previous.contains("createdAt") && previous["createdAt"].is_number_integer()) {
+      created_at = previous["createdAt"].get<long long>();
+    }
+  }
+  nlohmann::json room = {
+      {"id", room_id},
+      {"name", name},
+      {"edition", edition},
+      {"source", "local"},
+      {"host", host},
+      {"address", address},
+      {"port", port},
+      {"visibility", visibility},
+      {"note", note},
+      {"createdAt", created_at},
+      {"updatedAt", now},
+  };
+  if (existing_index.has_value()) {
+    rooms[*existing_index] = room;
+  } else {
+    rooms.push_back(room);
+  }
+  if (!save_multiplayer_state(core, state, message)) {
+    return failure(kMultiplayerStorageFailed, "MULTIPLAYER_STORAGE_FAILED", message);
+  }
+  return success({{"room", room}, {"rooms", rooms}});
 }
 
 AclResult acl_multiplayer_room_remove(AclCore* core, const char* request_json) {
-  (void)core;
-  (void)request_json;
-  return failure(kNotImplemented, "NOT_OPEN_SOURCE", "联机服务未开源");
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error)) {
+    return error;
+  }
+  if (!reject_unknown_keys(request, {"id"}, error)) {
+    return error;
+  }
+  if (!request.contains("id") || !request["id"].is_string() || !valid_room_id(request["id"].get<std::string>())) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "id contains invalid characters");
+  }
+  const std::string id = request["id"].get<std::string>();
+  nlohmann::json state;
+  std::string message;
+  if (!load_multiplayer_state(core, state, message)) {
+    return failure(kMultiplayerStorageFailed, "MULTIPLAYER_STORAGE_FAILED", message);
+  }
+  nlohmann::json& rooms = state["rooms"];
+  bool removed = false;
+  for (std::size_t index = 0; index < rooms.size(); ++index) {
+    if (rooms[index].is_object() && rooms[index].value("id", "") == id) {
+      rooms.erase(rooms.begin() + static_cast<std::ptrdiff_t>(index));
+      removed = true;
+      break;
+    }
+  }
+  if (!removed) {
+    return failure(kRoomNotFound, "ROOM_NOT_FOUND", "房间不存在或已被删除");
+  }
+  if (!save_multiplayer_state(core, state, message)) {
+    return failure(kMultiplayerStorageFailed, "MULTIPLAYER_STORAGE_FAILED", message);
+  }
+  return success({{"id", id}, {"removed", true}, {"rooms", rooms}});
 }
 
 AclResult acl_multiplayer_friend_save(AclCore* core, const char* request_json) {
-  (void)core;
-  (void)request_json;
-  return failure(kNotImplemented, "NOT_OPEN_SOURCE", "联机服务未开源");
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error)) {
+    return error;
+  }
+  if (!reject_unknown_keys(request, {"name", "note"}, error)) {
+    return error;
+  }
+  if (!request.contains("name") || !request["name"].is_string()) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "name must be a string");
+  }
+  const std::string name = trim_ascii(request["name"].get<std::string>());
+  if (name.empty() || !valid_text_field(name, 48)) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "好友名称需为 1 到 48 字节且不能包含控制字符");
+  }
+  std::string note;
+  if (request.contains("note")) {
+    if (!request["note"].is_string()) {
+      return failure(kInvalidArgument, "INVALID_ARGUMENT", "note must be a string");
+    }
+    note = trim_ascii(request["note"].get<std::string>());
+    if (!valid_text_field(note, 120)) {
+      return failure(kInvalidArgument, "INVALID_ARGUMENT", "note must be up to 120 bytes without control characters");
+    }
+  }
+  nlohmann::json state;
+  std::string message;
+  if (!load_multiplayer_state(core, state, message)) {
+    return failure(kMultiplayerStorageFailed, "MULTIPLAYER_STORAGE_FAILED", message);
+  }
+  nlohmann::json& friends = state["friends"];
+  const std::string lower_name = lowercase_ascii(name);
+  std::optional<std::size_t> existing_index;
+  for (std::size_t index = 0; index < friends.size(); ++index) {
+    if (friends[index].is_object() && lowercase_ascii(friends[index].value("name", "")) == lower_name) {
+      existing_index = index;
+      break;
+    }
+  }
+  nlohmann::json friend_entry;
+  if (existing_index.has_value()) {
+    friend_entry = friends[*existing_index];
+    friend_entry["name"] = name;
+    if (request.contains("note")) {
+      friend_entry["note"] = note;
+    }
+    friends[*existing_index] = friend_entry;
+  } else {
+    if (friends.size() >= 50) {
+      return failure(kInvalidArgument, "INVALID_ARGUMENT", "最多保存 50 个好友");
+    }
+    friend_entry = {
+        {"id", next_local_id("friend")},
+        {"name", name},
+        {"note", note},
+        {"addedAt", epoch_seconds_now()},
+    };
+    friends.push_back(friend_entry);
+  }
+  if (!save_multiplayer_state(core, state, message)) {
+    return failure(kMultiplayerStorageFailed, "MULTIPLAYER_STORAGE_FAILED", message);
+  }
+  return success({{"friend", friend_entry}, {"friends", friends}});
 }
 
 AclResult acl_multiplayer_friend_remove(AclCore* core, const char* request_json) {
-  (void)core;
-  (void)request_json;
-  return failure(kNotImplemented, "NOT_OPEN_SOURCE", "联机服务未开源");
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error)) {
+    return error;
+  }
+  if (!reject_unknown_keys(request, {"name"}, error)) {
+    return error;
+  }
+  if (!request.contains("name") || !request["name"].is_string()) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "name must be a string");
+  }
+  const std::string name = trim_ascii(request["name"].get<std::string>());
+  if (name.empty()) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "name must not be empty");
+  }
+  nlohmann::json state;
+  std::string message;
+  if (!load_multiplayer_state(core, state, message)) {
+    return failure(kMultiplayerStorageFailed, "MULTIPLAYER_STORAGE_FAILED", message);
+  }
+  nlohmann::json& friends = state["friends"];
+  const std::string lower_name = lowercase_ascii(name);
+  bool removed = false;
+  for (std::size_t index = 0; index < friends.size(); ++index) {
+    if (friends[index].is_object() && lowercase_ascii(friends[index].value("name", "")) == lower_name) {
+      friends.erase(friends.begin() + static_cast<std::ptrdiff_t>(index));
+      removed = true;
+      break;
+    }
+  }
+  if (!removed) {
+    return failure(kFriendNotFound, "FRIEND_NOT_FOUND", "好友不存在或已被删除");
+  }
+  if (!save_multiplayer_state(core, state, message)) {
+    return failure(kMultiplayerStorageFailed, "MULTIPLAYER_STORAGE_FAILED", message);
+  }
+  return success({{"name", name}, {"removed", true}, {"friends", friends}});
+}
+
+fs::path lobby_state_path(const AclCore* core) {
+  return acl_dir(core) / "lobby.json";
+}
+
+nlohmann::json default_lobby_state() {
+  const long long seeded = 1766332800LL;
+  return {
+      {"rooms", nlohmann::json::array()},
+      {"servers",
+       nlohmann::json::array({
+           {{"id", "server-hypixel"},
+            {"name", "Hypixel"},
+            {"description", "小游戏，起床战争、空岛战争"},
+            {"address", "mc.hypixel.net"},
+            {"port", 25565},
+            {"versionId", "1.8 至 26.x"},
+            {"edition", "java"},
+            {"maxPlayers", 100000},
+            {"category", "vanilla"},
+            {"host", "Hypixel"},
+            {"hostAclId", ""},
+            {"official", true},
+            {"createdAt", seeded},
+            {"updatedAt", seeded}},
+           {{"id", "server-wynncraft"},
+            {"name", "Wynncraft"},
+            {"description", "MMORPG，自带资源包"},
+            {"address", "play.wynncraft.com"},
+            {"port", 25565},
+            {"versionId", "1.20+"},
+            {"edition", "java"},
+            {"maxPlayers", 60000},
+            {"category", "resourcepack"},
+            {"host", "Wynncraft"},
+            {"hostAclId", ""},
+            {"official", true},
+            {"createdAt", seeded - 60},
+            {"updatedAt", seeded - 60}},
+           {{"id", "server-2b2t"},
+            {"name", "2B2T"},
+            {"description", "无政府生存"},
+            {"address", "connect.2b2t.org"},
+            {"port", 25565},
+            {"versionId", "最新版"},
+            {"edition", "java"},
+            {"maxPlayers", 2000},
+            {"category", "vanilla"},
+            {"host", "2B2T"},
+            {"hostAclId", ""},
+            {"official", true},
+            {"createdAt", seeded - 120},
+            {"updatedAt", seeded - 120}},
+       })},
+  };
+}
+
+bool load_lobby_state(const AclCore* core, nlohmann::json& state, std::string& error_message) {
+  state = nlohmann::json::object();
+  std::error_code ec;
+  const fs::path path = lobby_state_path(core);
+  if (!fs::is_regular_file(path, ec)) {
+    state = default_lobby_state();
+    return true;
+  }
+  std::ifstream input(path, std::ios::binary);
+  if (!input) {
+    error_message = "无法读取联机大厅数据";
+    return false;
+  }
+  nlohmann::json parsed = nlohmann::json::parse(input, nullptr, false);
+  if (parsed.is_discarded() || !parsed.is_object()) {
+    state = default_lobby_state();
+    return true;
+  }
+  const nlohmann::json defaults = default_lobby_state();
+  state["rooms"] = parsed.contains("rooms") && parsed["rooms"].is_array() ? parsed["rooms"] : nlohmann::json::array();
+  state["servers"] = parsed.contains("servers") && parsed["servers"].is_array() ? parsed["servers"] : defaults["servers"];
+  for (auto& room : state["rooms"]) {
+    if (room.is_object() && room.value("edition", "") != "bedrock") {
+      room["edition"] = "java";
+    }
+  }
+  for (auto& server : state["servers"]) {
+    if (!server.is_object()) {
+      continue;
+    }
+    if (server.value("edition", "") != "bedrock") {
+      server["edition"] = "java";
+    }
+    if (server.value("id", "") == "server-hypixel" && (server.value("versionId", "") == "1.8–1.21" || server.value("versionId", "") == "1.8 / 26.x")) {
+      server["versionId"] = "1.8 至 26.x";
+    }
+  }
+  return true;
+}
+
+bool save_lobby_state(const AclCore* core, const nlohmann::json& state, std::string& error_message) {
+  std::error_code ec;
+  fs::create_directories(acl_dir(core), ec);
+  if (ec) {
+    error_message = "无法创建联机大厅数据目录";
+    return false;
+  }
+  const fs::path target = lobby_state_path(core);
+  const fs::path temp = acl_dir(core) / "lobby.json.tmp";
+  {
+    std::ofstream output(temp, std::ios::binary | std::ios::trunc);
+    if (!output) {
+      error_message = "无法写入联机大厅数据";
+      return false;
+    }
+    output << state.dump(2);
+    if (!output.good()) {
+      error_message = "写入联机大厅数据失败";
+      return false;
+    }
+  }
+  fs::remove(target, ec);
+  ec.clear();
+  fs::rename(temp, target, ec);
+  if (ec) {
+    error_message = "替换联机大厅数据失败";
+    return false;
+  }
+  return true;
+}
+
+bool lobby_text_rejected(const std::string& text) {
+  const std::string lower = lowercase_ascii(text);
+  static const char* kTerms[] = {
+      "色情", "裸聊", "裸照", "约炮", "招嫖", "卖淫", "嫖娼", "黄片", "看黄", "成人视频", "成人电影", "黄色网站",
+      "赌博", "赌场", "博彩", "下注", "赌球", "六合彩", "时时彩", "百家乐", "老虎机",
+      "吸毒", "贩毒", "冰毒", "海洛因", "大麻", "摇头丸", "可卡因", "毒品", "制毒",
+  };
+  for (const char* term : kTerms) {
+    if (lower.find(term) != std::string::npos) {
+      return true;
+    }
+  }
+  static const std::set<std::string> kWords = {
+      "porn", "porno", "nsfw", "sex", "sexy", "nude", "nudes", "escort", "onlyfans", "adult",
+      "casino", "gambling", "gamble", "betting", "sportsbook",
+      "drug", "drugs", "cocaine", "heroin", "meth", "weed", "marijuana", "cannabis",
+  };
+  std::string token;
+  for (const unsigned char ch : lower) {
+    if ((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9')) {
+      token.push_back(static_cast<char>(ch));
+      continue;
+    }
+    if (!token.empty()) {
+      if (kWords.count(token) > 0) {
+        return true;
+      }
+      token.clear();
+    }
+  }
+  return !token.empty() && kWords.count(token) > 0;
+}
+
+bool lobby_account(const AclCore* core, std::string& account_id, std::string& username, std::string& error_code,
+                   std::string& error_message) {
+  nlohmann::json friends;
+  std::string message;
+  if (!load_friends_state(core, friends, message)) {
+    error_code = "LOBBY_STORAGE_FAILED";
+    error_message = message;
+    return false;
+  }
+  if (!current_account(friends, account_id).has_value()) {
+    error_code = "FRIEND_NOT_LOGGED_IN";
+    error_message = "请先登录 ACL 账户";
+    return false;
+  }
+  username.clear();
+  const auto index = find_account_index(friends, account_id);
+  if (index.has_value()) {
+    username = friends["accounts"][*index].value("username", "");
+  }
+  if (username.empty()) {
+    username = "玩家";
+  }
+  return true;
+}
+
+std::string lobby_broker_endpoint(const AclCore* core = nullptr) {
+  const char* raw = std::getenv("ACL_LOBBY_BROKER");
+  std::string value = raw == nullptr ? "" : trim_ascii(raw);
+  if (value.empty() && core != nullptr) {
+    std::error_code ec;
+    const fs::path override_file = acl_dir(core) / "lobby-broker.txt";
+    if (fs::is_regular_file(override_file, ec)) {
+      std::ifstream stream(override_file);
+      std::string line;
+      while (std::getline(stream, line)) {
+        line = trim_ascii(line);
+        if (line.empty() || line[0] == '#') {
+          continue;
+        }
+        value = line;
+        break;
+      }
+    }
+  }
+  if (value == "off") {
+    return "";
+  }
+  return value.empty() ? "test.mosquitto.org:1883" : value;
+}
+
+std::mutex lobby_broker_health_mutex;
+std::string lobby_broker_failed_endpoint;
+std::chrono::steady_clock::time_point lobby_broker_retry_after{};
+
+bool lobby_broker_in_backoff(const std::string& endpoint) {
+  std::lock_guard<std::mutex> lock(lobby_broker_health_mutex);
+  return endpoint == lobby_broker_failed_endpoint && std::chrono::steady_clock::now() < lobby_broker_retry_after;
+}
+
+void lobby_broker_record_failure(const std::string& endpoint) {
+  std::lock_guard<std::mutex> lock(lobby_broker_health_mutex);
+  lobby_broker_failed_endpoint = endpoint;
+  lobby_broker_retry_after = std::chrono::steady_clock::now() + std::chrono::seconds(12);
+}
+
+void lobby_broker_record_success(const std::string& endpoint) {
+  std::lock_guard<std::mutex> lock(lobby_broker_health_mutex);
+  if (lobby_broker_failed_endpoint == endpoint) {
+    lobby_broker_failed_endpoint.clear();
+  }
+  lobby_broker_retry_after = {};
+}
+
+std::string lobby_topic_key(const std::string& account, const std::string& id) {
+  std::uint64_t hash = 1469598103934665603ULL;
+  const std::string source = account + "|" + id;
+  for (const unsigned char ch : source) {
+    hash ^= static_cast<std::uint64_t>(ch);
+    hash *= 1099511628211ULL;
+  }
+  char buffer[24] = {};
+  std::snprintf(buffer, sizeof(buffer), "%016llx", static_cast<unsigned long long>(hash));
+  return buffer;
+}
+
+std::string lobby_room_topic(const std::string& account, const std::string& id) {
+  return "acl-launcher-v1/lobby/rooms/" + lobby_topic_key(account, id);
+}
+
+std::string lobby_server_topic(const std::string& account, const std::string& id) {
+  return "acl-launcher-v1/lobby/servers/" + lobby_topic_key(account, id);
+}
+
+bool mqtt_set_blocking(SocketHandle handle, bool blocking) {
+#ifdef _WIN32
+  u_long mode = blocking ? 0 : 1;
+  return ioctlsocket(handle, FIONBIO, &mode) == 0;
+#else
+  const int flags = fcntl(handle, F_GETFL, 0);
+  if (flags < 0) {
+    return false;
+  }
+  return fcntl(handle, F_SETFL, blocking ? (flags & ~O_NONBLOCK) : (flags | O_NONBLOCK)) == 0;
+#endif
+}
+
+SocketHandle mqtt_connect_socket(const std::string& host, int port, int timeout_ms) {
+  if (!ensure_network_ready()) {
+    return kInvalidSocket;
+  }
+  addrinfo hints{};
+  hints.ai_family = AF_UNSPEC;
+  hints.ai_socktype = SOCK_STREAM;
+  hints.ai_protocol = IPPROTO_TCP;
+  addrinfo* addresses = nullptr;
+  const std::string port_text = std::to_string(port);
+  if (getaddrinfo(host.c_str(), port_text.c_str(), &hints, &addresses) != 0 || addresses == nullptr) {
+    return kInvalidSocket;
+  }
+  SocketHandle connected = kInvalidSocket;
+  for (addrinfo* current = addresses; current != nullptr; current = current->ai_next) {
+    SocketHandle handle = socket(current->ai_family, current->ai_socktype, current->ai_protocol);
+    if (handle == kInvalidSocket) {
+      continue;
+    }
+    mqtt_set_blocking(handle, false);
+    int result = connect(handle, current->ai_addr, static_cast<int>(current->ai_addrlen));
+    bool ready = result == 0;
+    if (!ready) {
+#ifdef _WIN32
+      const int last_error = WSAGetLastError();
+      const bool pending = last_error == WSAEWOULDBLOCK || last_error == WSAEINPROGRESS;
+#else
+      const bool pending = errno == EINPROGRESS;
+#endif
+      if (pending) {
+        fd_set write_set;
+        fd_set error_set;
+        FD_ZERO(&write_set);
+        FD_ZERO(&error_set);
+        FD_SET(handle, &write_set);
+        FD_SET(handle, &error_set);
+        timeval timeout{};
+        timeout.tv_sec = timeout_ms / 1000;
+        timeout.tv_usec = (timeout_ms % 1000) * 1000;
+        const int selected = select(static_cast<int>(handle) + 1, nullptr, &write_set, &error_set, &timeout);
+        if (selected > 0 && FD_ISSET(handle, &write_set) && !FD_ISSET(handle, &error_set)) {
+          int socket_error = 0;
+#ifdef _WIN32
+          int length = sizeof(socket_error);
+#else
+          socklen_t length = sizeof(socket_error);
+#endif
+          if (getsockopt(handle, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&socket_error), &length) == 0 &&
+              socket_error == 0) {
+            ready = true;
+          }
+        }
+      }
+    }
+    if (ready) {
+      mqtt_set_blocking(handle, true);
+#ifdef _WIN32
+      DWORD io_timeout = 1500;
+      setsockopt(handle, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&io_timeout), sizeof(io_timeout));
+      setsockopt(handle, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&io_timeout), sizeof(io_timeout));
+#else
+      timeval io_timeout{};
+      io_timeout.tv_sec = 1;
+      io_timeout.tv_usec = 500000;
+      setsockopt(handle, SOL_SOCKET, SO_RCVTIMEO, &io_timeout, sizeof(io_timeout));
+      setsockopt(handle, SOL_SOCKET, SO_SNDTIMEO, &io_timeout, sizeof(io_timeout));
+#endif
+      connected = handle;
+      break;
+    }
+    close_socket_handle(handle);
+  }
+  freeaddrinfo(addresses);
+  return connected;
+}
+
+void mqtt_append_u16(std::string& out, std::size_t value) {
+  out.push_back(static_cast<char>((value >> 8) & 0xffu));
+  out.push_back(static_cast<char>(value & 0xffu));
+}
+
+void mqtt_append_string(std::string& out, const std::string& value) {
+  mqtt_append_u16(out, value.size());
+  out += value;
+}
+
+std::string mqtt_packet(unsigned char header, const std::string& body) {
+  std::string packet;
+  packet.push_back(static_cast<char>(header));
+  std::size_t remaining = body.size();
+  do {
+    unsigned char byte = static_cast<unsigned char>(remaining % 128);
+    remaining /= 128;
+    if (remaining > 0) {
+      byte |= 0x80u;
+    }
+    packet.push_back(static_cast<char>(byte));
+  } while (remaining > 0);
+  packet += body;
+  return packet;
+}
+
+bool mqtt_send_all(SocketHandle handle, const std::string& data) {
+  std::size_t offset = 0;
+  while (offset < data.size()) {
+    int flags = 0;
+#ifdef MSG_NOSIGNAL
+    flags = MSG_NOSIGNAL;
+#endif
+    const int written =
+        send(handle, data.data() + offset, static_cast<int>(data.size() - offset), flags);
+    if (written <= 0) {
+      return false;
+    }
+    offset += static_cast<std::size_t>(written);
+  }
+  return true;
+}
+
+bool mqtt_recv_exact(SocketHandle handle, char* data, std::size_t size,
+                     std::chrono::steady_clock::time_point deadline) {
+  std::size_t received = 0;
+  while (received < size) {
+    const auto now = std::chrono::steady_clock::now();
+    if (now >= deadline) {
+      return false;
+    }
+    const int remaining_ms =
+        static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count());
+    const int wait_ms = std::clamp(remaining_ms, 1, 1000);
+    fd_set read_set;
+    FD_ZERO(&read_set);
+    FD_SET(handle, &read_set);
+    timeval timeout{};
+    timeout.tv_sec = wait_ms / 1000;
+    timeout.tv_usec = (wait_ms % 1000) * 1000;
+    const int selected = select(static_cast<int>(handle) + 1, &read_set, nullptr, nullptr, &timeout);
+    if (selected == 0) {
+      continue;
+    }
+    if (selected < 0) {
+#ifndef _WIN32
+      if (errno == EINTR) {
+        continue;
+      }
+#endif
+      return false;
+    }
+    const int chunk = recv(handle, data + received, static_cast<int>(std::min<std::size_t>(size - received, 4096)), 0);
+    if (chunk <= 0) {
+      return false;
+    }
+    received += static_cast<std::size_t>(chunk);
+  }
+  return true;
+}
+
+bool mqtt_read_packet(SocketHandle handle, std::chrono::steady_clock::time_point deadline, unsigned char& header,
+                      std::string& body, std::size_t max_body = 32768) {
+  char first = 0;
+  if (!mqtt_recv_exact(handle, &first, 1, deadline)) {
+    return false;
+  }
+  header = static_cast<unsigned char>(first);
+  std::size_t remaining = 0;
+  std::size_t multiplier = 1;
+  for (int index = 0; index < 4; ++index) {
+    char digit = 0;
+    if (!mqtt_recv_exact(handle, &digit, 1, deadline)) {
+      return false;
+    }
+    const unsigned char value = static_cast<unsigned char>(digit);
+    remaining += (value & 0x7fu) * multiplier;
+    if ((value & 0x80u) == 0) {
+      if (remaining > max_body) {
+        return false;
+      }
+      body.assign(remaining, '\0');
+      if (remaining > 0 && !mqtt_recv_exact(handle, body.data(), remaining, deadline)) {
+        return false;
+      }
+      return true;
+    }
+    multiplier *= 128;
+  }
+  return false;
+}
+
+std::string mqtt_client_id(const char* prefix) {
+  std::random_device device;
+  std::ostringstream stream;
+  stream << prefix << '-' << std::hex << epoch_seconds_now() << '-' << (device() & 0xffffffu);
+  return stream.str();
+}
+
+bool mqtt_open_session(SocketHandle& handle, const std::string& client_id, const std::string& endpoint) {
+  if (endpoint.empty()) {
+    return false;
+  }
+  const std::size_t colon = endpoint.rfind(':');
+  const std::string host = colon == std::string::npos ? endpoint : endpoint.substr(0, colon);
+  const int port = colon == std::string::npos ? 1883 : std::atoi(endpoint.substr(colon + 1).c_str());
+  if (host.empty() || port < 1 || port > 65535) {
+    return false;
+  }
+  handle = mqtt_connect_socket(host, port, 650);
+  if (handle == kInvalidSocket) {
+    return false;
+  }
+  std::string body;
+  body.push_back('\0');
+  body.push_back('\x04');
+  body += "MQTT";
+  body.push_back('\x04');
+  body.push_back('\x02');
+  body.push_back('\0');
+  body.push_back('\x3c');
+  mqtt_append_string(body, client_id);
+  if (!mqtt_send_all(handle, mqtt_packet(0x10, body))) {
+    close_socket_handle(handle);
+    handle = kInvalidSocket;
+    return false;
+  }
+  unsigned char header = 0;
+  std::string response;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(650);
+  if (!mqtt_read_packet(handle, deadline, header, response) || (header & 0xf0u) != 0x20u || response.size() < 2 ||
+      response[1] != '\0') {
+    close_socket_handle(handle);
+    handle = kInvalidSocket;
+    return false;
+  }
+  return true;
+}
+
+bool lobby_broker_publish(const AclCore* core, const std::string& topic, const std::string& payload,
+                          bool respect_backoff = false) {
+  const std::string endpoint = lobby_broker_endpoint(core);
+  if (endpoint.empty() || (respect_backoff && lobby_broker_in_backoff(endpoint))) {
+    return false;
+  }
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    SocketHandle handle = kInvalidSocket;
+    if (!mqtt_open_session(handle, mqtt_client_id("acl-pub"), endpoint)) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(120));
+      continue;
+    }
+    std::string body;
+    mqtt_append_string(body, topic);
+    body += payload;
+    const bool sent = mqtt_send_all(handle, mqtt_packet(0x31, body));
+    if (sent) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(70));
+    }
+    close_socket_handle(handle);
+    if (sent) {
+      lobby_broker_record_success(endpoint);
+      return true;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(120));
+  }
+  lobby_broker_record_failure(endpoint);
+  return false;
+}
+
+std::map<std::string, nlohmann::json> lobby_broker_fetch_retained(const AclCore* core) {
+  std::map<std::string, nlohmann::json> entries;
+  const std::string endpoint = lobby_broker_endpoint(core);
+  if (endpoint.empty() || lobby_broker_in_backoff(endpoint)) {
+    return entries;
+  }
+  SocketHandle handle = kInvalidSocket;
+  bool opened = false;
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    if (mqtt_open_session(handle, mqtt_client_id("acl-sub"), endpoint)) {
+      opened = true;
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(120));
+  }
+  if (!opened) {
+    lobby_broker_record_failure(endpoint);
+    return entries;
+  }
+  std::string body;
+  mqtt_append_u16(body, 1);
+  mqtt_append_string(body, "acl-launcher-v1/lobby/#");
+  body.push_back('\0');
+  if (!mqtt_send_all(handle, mqtt_packet(0x82, body))) {
+    close_socket_handle(handle);
+    lobby_broker_record_failure(endpoint);
+    return entries;
+  }
+  auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(700);
+  while (entries.size() < 240) {
+    unsigned char header = 0;
+    std::string packet;
+    if (!mqtt_read_packet(handle, deadline, header, packet)) {
+      break;
+    }
+    const unsigned char packet_type = header & 0xf0u;
+    if (packet_type == 0x90u) {
+      deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(240);
+      continue;
+    }
+    if (packet_type != 0x30u || packet.size() < 2) {
+      continue;
+    }
+    const std::size_t topic_length = (static_cast<unsigned char>(packet[0]) << 8) |
+                                     static_cast<unsigned char>(packet[1]);
+    if (topic_length == 0 || 2 + topic_length > packet.size()) {
+      continue;
+    }
+    const int qos = (header >> 1) & 0x03;
+    std::size_t payload_offset = 2 + topic_length;
+    if (qos > 0) {
+      payload_offset += 2;
+    }
+    if (payload_offset > packet.size()) {
+      continue;
+    }
+    const std::string topic = packet.substr(2, topic_length);
+    const bool room_topic = topic.rfind("acl-launcher-v1/lobby/rooms/", 0) == 0;
+    const bool server_topic = topic.rfind("acl-launcher-v1/lobby/servers/", 0) == 0;
+    if (!room_topic && !server_topic) {
+      continue;
+    }
+    if (payload_offset == packet.size()) {
+      entries.erase(topic);
+      deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(180);
+      continue;
+    }
+    nlohmann::json parsed = nlohmann::json::parse(packet.substr(payload_offset), nullptr, false);
+    if (parsed.is_discarded() || !parsed.is_object()) {
+      continue;
+    }
+    entries[topic] = std::move(parsed);
+    deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(180);
+  }
+  close_socket_handle(handle);
+  lobby_broker_record_success(endpoint);
+  return entries;
+}
+
+bool lobby_server_address_valid(const std::string& address) {
+  if (address.empty() || address.size() > 255) {
+    return false;
+  }
+  for (const unsigned char ch : address) {
+    const bool allowed = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                         ch == '.' || ch == ':' || ch == '-' || ch == '_';
+    if (!allowed) {
+      return false;
+    }
+  }
+  return true;
+}
+
+std::string sanitize_lobby_category(const std::string& value);
+
+bool lobby_remote_enabled(const AclCore* core) {
+  return !lobby_broker_endpoint(core).empty();
+}
+
+std::string lobby_cloud_cookie(const AclCore* core) {
+  nlohmann::json friends;
+  std::string message;
+  if (!load_friends_state(core, friends, message)) {
+    return "";
+  }
+  std::string account_id;
+  if (!current_account(friends, account_id).has_value()) {
+    return "";
+  }
+  return session_token(friends);
+}
+
+bool lobby_cloud_request(const AclCore* core, const std::string& method, const std::string& path,
+                         const nlohmann::json& body, CloudResponse& response, AclResult& error) {
+  if (!lobby_remote_enabled(core)) {
+    return false;
+  }
+  return cloud_send(method, path, body, lobby_cloud_cookie(core), response, error);
+}
+
+nlohmann::json lobby_room_payload(const nlohmann::json& room) {
+  return {
+      {"id", room.value("id", "")},
+      {"name", room.value("name", "")},
+      {"description", room.value("description", "")},
+      {"roomCode", room.value("roomCode", "")},
+      {"versionId", room.value("versionId", "")},
+      {"mcVersion", room.value("mcVersion", room.value("versionId", ""))},
+      {"edition", room.value("edition", "java")},
+      {"loader", room.value("loader", "vanilla")},
+      {"modCount", room.value("modCount", 0)},
+      {"hasResourcePack", room.value("hasResourcePack", false)},
+      {"maxPlayers", std::clamp(room.value("maxPlayers", 8), 2, 8)},
+      {"category", room.value("category", "vanilla")},
+      {"premiumOnly", room.value("premiumOnly", false)},
+  };
+}
+
+nlohmann::json lobby_server_payload(const nlohmann::json& server) {
+  return {
+      {"id", server.value("id", "")},
+      {"name", server.value("name", "")},
+      {"description", server.value("description", "")},
+      {"address", server.value("address", "")},
+      {"port", server.value("port", 25565)},
+      {"versionId", server.value("versionId", "")},
+      {"edition", server.value("edition", "java")},
+      {"maxPlayers", server.value("maxPlayers", 20)},
+      {"category", server.value("category", "vanilla")},
+  };
+}
+
+bool lobby_cloud_upsert_room(const AclCore* core, const nlohmann::json& room) {
+  CloudResponse response;
+  AclResult error{};
+  if (!lobby_cloud_request(core, "POST", "/api/v1/lobby/rooms", lobby_room_payload(room), response, error)) {
+    return false;
+  }
+  return cloud_success(response);
+}
+
+bool lobby_cloud_upsert_server(const AclCore* core, const nlohmann::json& server) {
+  CloudResponse response;
+  AclResult error{};
+  if (!lobby_cloud_request(core, "POST", "/api/v1/lobby/servers", lobby_server_payload(server), response, error)) {
+    return false;
+  }
+  return cloud_success(response);
+}
+
+void lobby_cloud_delete(const AclCore* core, const std::string& path) {
+  CloudResponse response;
+  AclResult error{};
+  lobby_cloud_request(core, "DELETE", path, nlohmann::json(), response, error);
+}
+
+void merge_network_lobby(nlohmann::json& state, long long now, const AclCore* core) {
+  if (!lobby_remote_enabled(core)) {
+    return;
+  }
+  CloudResponse response;
+  AclResult error{};
+  if (!lobby_cloud_request(core, "GET", "/api/v1/lobby/overview", nlohmann::json(), response, error) ||
+      !cloud_success(response)) {
+    return;
+  }
+  const nlohmann::json remote_rooms = response.payload.contains("rooms") && response.payload["rooms"].is_array()
+                                          ? response.payload["rooms"]
+                                          : nlohmann::json::array();
+  const nlohmann::json remote_servers = response.payload.contains("servers") && response.payload["servers"].is_array()
+                                            ? response.payload["servers"]
+                                            : nlohmann::json::array();
+  nlohmann::json& rooms = state["rooms"];
+  nlohmann::json& servers = state["servers"];
+  std::set<std::string> room_keys;
+  std::set<std::string> room_codes;
+  std::set<std::string> server_keys;
+  std::set<std::string> server_addresses;
+  for (const auto& room : rooms) {
+    if (!room.is_object()) {
+      continue;
+    }
+    const std::string host_id = room.value("hostAclId", "");
+    const std::string id = room.value("id", "");
+    if (!host_id.empty() && !id.empty()) {
+      room_keys.insert(lobby_topic_key(host_id, id));
+    }
+    if (room.contains("roomCode") && room["roomCode"].is_string()) {
+      room_codes.insert(room["roomCode"].get<std::string>());
+    }
+  }
+  for (const auto& server : servers) {
+    if (!server.is_object()) {
+      continue;
+    }
+    const std::string host_id = server.value("hostAclId", "");
+    const std::string id = server.value("id", "");
+    if (!host_id.empty() && !id.empty()) {
+      server_keys.insert(lobby_topic_key(host_id, id));
+    }
+    server_addresses.insert(server.value("address", "") + ":" + std::to_string(server.value("port", 25565)));
+  }
+  int remote_room_count = 0;
+  int remote_server_count = 0;
+  for (const auto& payload : remote_rooms) {
+    if (!payload.is_object()) {
+      continue;
+    }
+    const std::string source_id = payload.value("id", "");
+    const std::string host_id = payload.value("hostAclId", "");
+    if (source_id.empty() || host_id.empty()) {
+      continue;
+    }
+    const std::string key = lobby_topic_key(host_id, source_id);
+    const long long updated_at = payload.contains("updatedAt") && payload["updatedAt"].is_number()
+                                     ? payload["updatedAt"].get<long long>()
+                                     : 0;
+    if (updated_at < now - 600 || updated_at > now + 300) {
+      continue;
+    }
+    const std::string name = payload.value("name", "");
+    const std::string description = payload.value("description", "");
+    if (name.empty() || !valid_text_field(name, 96) || !valid_text_field(description, 240) ||
+        lobby_text_rejected(name) || lobby_text_rejected(description)) {
+      continue;
+    }
+    if (remote_room_count >= 100 || room_keys.count(key)) {
+      continue;
+    }
+    const std::string room_code = payload.value("roomCode", "");
+    if (room_code.empty() || room_codes.count(room_code)) {
+      continue;
+    }
+    const std::string version_id = payload.value("versionId", "");
+    const std::string mc_version = payload.value("mcVersion", version_id);
+    if (!valid_text_field(room_code, 64) || !valid_text_field(version_id, 128) ||
+        !valid_text_field(mc_version, 64)) {
+      continue;
+    }
+    nlohmann::json room = payload;
+    room["id"] = "net-" + key.substr(0, 12);
+    room["name"] = name;
+    room["description"] = description;
+    room["host"] = valid_text_field(payload.value("host", ""), 40) ? payload.value("host", "玩家") : "玩家";
+    room["category"] = sanitize_lobby_category(payload.value("category", ""));
+    room["edition"] = payload.value("edition", "java") == "bedrock" ? "bedrock" : "java";
+    const std::string loader = lowercase_ascii(payload.value("loader", "vanilla"));
+    room["loader"] =
+        (loader == "fabric" || loader == "forge" || loader == "neoforge" || loader == "quilt") ? loader : "vanilla";
+    int mod_count = payload.contains("modCount") && payload["modCount"].is_number_integer()
+                        ? payload["modCount"].get<int>()
+                        : 0;
+    room["modCount"] = std::clamp(mod_count, 0, 1000);
+    room["hasResourcePack"] = payload.value("hasResourcePack", false);
+    int max_players = payload.contains("maxPlayers") && payload["maxPlayers"].is_number_integer()
+                          ? payload["maxPlayers"].get<int>()
+                          : 8;
+    room["maxPlayers"] = std::clamp(max_players, 2, 8);
+    room["premiumOnly"] = payload.value("premiumOnly", false);
+    room["players"] = 1;
+    rooms.push_back(room);
+    room_keys.insert(key);
+    room_codes.insert(room_code);
+    ++remote_room_count;
+  }
+  for (const auto& payload : remote_servers) {
+    if (!payload.is_object()) {
+      continue;
+    }
+    const std::string source_id = payload.value("id", "");
+    const std::string host_id = payload.value("hostAclId", "");
+    if (source_id.empty() || host_id.empty()) {
+      continue;
+    }
+    const std::string key = lobby_topic_key(host_id, source_id);
+    const std::string name = payload.value("name", "");
+    const std::string description = payload.value("description", "");
+    if (name.empty() || !valid_text_field(name, 96) || !valid_text_field(description, 240) ||
+        lobby_text_rejected(name) || lobby_text_rejected(description)) {
+      continue;
+    }
+    if (remote_server_count >= 160 || server_keys.count(key)) {
+      continue;
+    }
+    const std::string address = payload.value("address", "");
+    int port = payload.contains("port") && payload["port"].is_number_integer() ? payload["port"].get<int>() : 25565;
+    if (!lobby_server_address_valid(address) || port < 1 || port > 65535) {
+      continue;
+    }
+    const std::string endpoint = address + ":" + std::to_string(port);
+    if (server_addresses.count(endpoint)) {
+      continue;
+    }
+    nlohmann::json server = payload;
+    server["id"] = "net-" + key.substr(0, 12);
+    server["name"] = name;
+    server["description"] = description;
+    server["address"] = address;
+    server["port"] = port;
+    server["host"] = valid_text_field(payload.value("host", ""), 40) ? payload.value("host", "玩家") : "玩家";
+    server["versionId"] = valid_text_field(payload.value("versionId", ""), 128) ? payload.value("versionId", "") : "";
+    int max_players = payload.contains("maxPlayers") && payload["maxPlayers"].is_number_integer()
+                          ? payload["maxPlayers"].get<int>()
+                          : 20;
+    server["maxPlayers"] = std::clamp(max_players, 1, 100000);
+    server["category"] = sanitize_lobby_category(payload.value("category", ""));
+    server["edition"] = payload.value("edition", "java") == "bedrock" ? "bedrock" : "java";
+    server["official"] = false;
+    servers.push_back(server);
+    server_keys.insert(key);
+    server_addresses.insert(endpoint);
+    ++remote_server_count;
+  }
+}
+
+bool valid_lobby_category(const std::string& value) {
+  return value == "vanilla" || value == "modded" || value == "resourcepack";
+}
+
+std::string sanitize_lobby_category(const std::string& value) {
+  return valid_lobby_category(value) ? value : "vanilla";
 }
 
 AclResult acl_lobby_overview(AclCore* core, const char* request_json) {
-  (void)core;
-  (void)request_json;
-  return failure(kNotImplemented, "NOT_OPEN_SOURCE", "联机服务未开源");
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error) || !reject_unknown_keys(request, {}, error)) {
+    return error;
+  }
+  nlohmann::json state;
+  std::string message;
+  if (!load_lobby_state(core, state, message)) {
+    return failure(kMultiplayerStorageFailed, "LOBBY_STORAGE_FAILED", message);
+  }
+  merge_network_lobby(state, epoch_seconds_now(), core);
+  nlohmann::json friends;
+  std::string friends_message;
+  std::string account_id;
+  std::string username;
+  bool logged_in = false;
+  if (load_friends_state(core, friends, friends_message) && current_account(friends, account_id).has_value()) {
+    logged_in = true;
+    const auto index = find_account_index(friends, account_id);
+    if (index.has_value()) {
+      username = friends["accounts"][*index].value("username", "");
+    }
+  }
+  return success({
+      {"rooms", state["rooms"]},
+      {"servers", state["servers"]},
+      {"loggedIn", logged_in},
+      {"account", logged_in ? nlohmann::json{{"aclId", account_id}, {"username", username}} : nullptr},
+  });
 }
 
+nlohmann::json terracotta_status_payload(AclCore* core);
+
 AclResult acl_lobby_refresh(AclCore* core, const char* request_json) {
-  (void)core;
-  (void)request_json;
-  return failure(kNotImplemented, "NOT_OPEN_SOURCE", "联机服务未开源");
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error) || !reject_unknown_keys(request, {}, error)) {
+    return error;
+  }
+  std::string account_id;
+  std::string username;
+  std::string login_code;
+  std::string login_message;
+  if (!lobby_account(core, account_id, username, login_code, login_message)) {
+    return failure(kFriendNotLoggedIn, login_code, login_message);
+  }
+  nlohmann::json state;
+  std::string message;
+  if (!load_lobby_state(core, state, message)) {
+    return failure(kMultiplayerStorageFailed, "LOBBY_STORAGE_FAILED", message);
+  }
+  const long long now = epoch_seconds_now();
+  std::string active_room_code;
+  const nlohmann::json terracotta = terracotta_status_payload(core);
+  if (terracotta.value("phase", "") == "host-ok" && terracotta.contains("room") && terracotta["room"].is_string()) {
+    active_room_code = terracotta["room"].get<std::string>();
+  }
+  bool changed = false;
+  nlohmann::json rooms = nlohmann::json::array();
+  for (auto& room : state["rooms"]) {
+    if (!room.is_object() || room.value("hostAclId", "") != account_id) {
+      rooms.push_back(room);
+      continue;
+    }
+    if (active_room_code.empty() || room.value("roomCode", "") != active_room_code) {
+      lobby_cloud_delete(core, "/api/v1/lobby/rooms/" + room.value("id", ""));
+      changed = true;
+      continue;
+    }
+    if (now - room.value("updatedAt", 0LL) >= 20) {
+      if (!lobby_remote_enabled(core)) {
+        room["updatedAt"] = now;
+        room["players"] = 1;
+        changed = true;
+      } else {
+        const nlohmann::json previous = room;
+        room["updatedAt"] = now;
+        room["players"] = 1;
+        if (lobby_cloud_upsert_room(core, room)) {
+          changed = true;
+        } else {
+          room = previous;
+        }
+      }
+    }
+    rooms.push_back(room);
+  }
+  state["rooms"] = rooms;
+  for (auto& server : state["servers"]) {
+    if (!server.is_object() || server.value("hostAclId", "") != account_id) {
+      continue;
+    }
+    if (now - server.value("updatedAt", 0LL) < 20) {
+      continue;
+    }
+    if (!lobby_remote_enabled(core)) {
+      server["updatedAt"] = now;
+      server["players"] = 1;
+      changed = true;
+      continue;
+    }
+    const nlohmann::json previous = server;
+    server["updatedAt"] = now;
+    server["players"] = 1;
+    if (lobby_cloud_upsert_server(core, server)) {
+      changed = true;
+    } else {
+      server = previous;
+    }
+  }
+  if (changed && !save_lobby_state(core, state, message)) {
+    return failure(kMultiplayerStorageFailed, "LOBBY_STORAGE_FAILED", message);
+  }
+  return success({{"rooms", state["rooms"]}, {"servers", state["servers"]}});
 }
 
 AclResult acl_lobby_room_publish(AclCore* core, const char* request_json) {
-  (void)core;
-  (void)request_json;
-  return failure(kNotImplemented, "NOT_OPEN_SOURCE", "联机服务未开源");
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error)) {
+    return error;
+  }
+  if (!reject_unknown_keys(request,
+                           {"id", "name", "description", "roomCode", "versionId", "mcVersion", "loader", "modCount",
+                            "hasResourcePack", "maxPlayers", "category", "edition", "premiumOnly"},
+                           error)) {
+    return error;
+  }
+  std::string account_id;
+  std::string username;
+  std::string login_code;
+  std::string login_message;
+  if (!lobby_account(core, account_id, username, login_code, login_message)) {
+    return failure(kFriendNotLoggedIn, login_code, login_message);
+  }
+  if (!request.contains("name") || !request["name"].is_string() || !request.contains("roomCode") ||
+      !request["roomCode"].is_string()) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "name and roomCode are required");
+  }
+  const std::string name = trim_ascii(request["name"].get<std::string>());
+  std::string description;
+  if (request.contains("description") && request["description"].is_string()) {
+    description = trim_ascii(request["description"].get<std::string>());
+  }
+  const std::string room_code = trim_ascii(request["roomCode"].get<std::string>());
+  if (name.empty() || !valid_text_field(name, 96) || !valid_text_field(description, 240) ||
+      room_code.empty() || !valid_text_field(room_code, 64)) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "房间名称、描述或房间码无效");
+  }
+  if (lobby_text_rejected(name) || lobby_text_rejected(description)) {
+    return failure(kInvalidArgument, "CONTENT_REJECTED", "房间名称或描述包含违规内容");
+  }
+  std::string version_id = request.value("versionId", "");
+  std::string mc_version = request.value("mcVersion", version_id);
+  std::string loader = lowercase_ascii(request.value("loader", "vanilla"));
+  std::string edition = request.value("edition", "java");
+  if (!valid_edition(edition)) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "edition must be java or bedrock");
+  }
+  if (edition == "bedrock") {
+    loader = "vanilla";
+  }
+  std::string category = sanitize_lobby_category(request.value("category", ""));
+  if (category == "vanilla" && (loader == "fabric" || loader == "forge" || loader == "neoforge" || loader == "quilt")) {
+    category = "modded";
+  }
+  int mod_count = 0;
+  if (request.contains("modCount") && request["modCount"].is_number_integer()) {
+    mod_count = std::clamp(request["modCount"].get<int>(), 0, 1000);
+  }
+  const bool has_resource_pack = request.value("hasResourcePack", false);
+  if (category == "vanilla" && has_resource_pack) {
+    category = "resourcepack";
+  }
+  bool premium_only = false;
+  if (request.contains("premiumOnly") && request["premiumOnly"].is_boolean()) {
+    premium_only = request["premiumOnly"].get<bool>();
+  }
+  int max_players = 8;
+  if (request.contains("maxPlayers") && request["maxPlayers"].is_number_integer()) {
+    max_players = request["maxPlayers"].get<int>();
+  }
+  if (max_players < 2 || max_players > 8 || version_id.size() > 128 || mc_version.size() > 64 ||
+      !valid_text_field(version_id, 128) || !valid_text_field(mc_version, 64)) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "房间人数需为 2 到 8 人，版本设置需有效");
+  }
+  if (loader != "vanilla" && loader != "fabric" && loader != "forge" && loader != "neoforge" && loader != "quilt") {
+    loader = "vanilla";
+  }
+  nlohmann::json state;
+  std::string message;
+  if (!load_lobby_state(core, state, message)) {
+    return failure(kMultiplayerStorageFailed, "LOBBY_STORAGE_FAILED", message);
+  }
+  nlohmann::json& rooms = state["rooms"];
+  const long long now = epoch_seconds_now();
+  std::string room_id;
+  std::optional<std::size_t> existing;
+  for (std::size_t index = 0; index < rooms.size(); ++index) {
+    if (!rooms[index].is_object() || rooms[index].value("hostAclId", "") != account_id) {
+      continue;
+    }
+    if (request.contains("id") && request["id"].is_string() && rooms[index].value("id", "") == request["id"].get<std::string>()) {
+      existing = index;
+      room_id = rooms[index].value("id", "");
+      break;
+    }
+  }
+  long long created_at = now;
+  if (existing.has_value()) {
+    created_at = rooms[*existing].value("createdAt", now);
+    rooms.erase(rooms.begin() + static_cast<std::ptrdiff_t>(*existing));
+  } else {
+    room_id = next_local_id("room");
+  }
+  std::vector<std::string> cleared_room_ids;
+  for (std::size_t index = 0; index < rooms.size();) {
+    if (rooms[index].is_object() && rooms[index].value("hostAclId", "") == account_id) {
+      const std::string old_id = rooms[index].value("id", "");
+      if (!old_id.empty() && old_id != room_id) {
+        cleared_room_ids.push_back(old_id);
+      }
+      rooms.erase(rooms.begin() + static_cast<std::ptrdiff_t>(index));
+      continue;
+    }
+    ++index;
+  }
+  nlohmann::json room = {
+      {"id", room_id},
+      {"name", name},
+      {"description", description},
+      {"roomCode", room_code},
+      {"versionId", version_id},
+      {"mcVersion", mc_version},
+      {"edition", edition},
+      {"loader", loader},
+      {"modCount", mod_count},
+      {"hasResourcePack", has_resource_pack},
+      {"category", category},
+      {"maxPlayers", max_players},
+      {"premiumOnly", premium_only},
+      {"players", 1},
+      {"host", username},
+      {"hostAclId", account_id},
+      {"createdAt", created_at},
+      {"updatedAt", now},
+  };
+  rooms.push_back(room);
+  if (!save_lobby_state(core, state, message)) {
+    return failure(kMultiplayerStorageFailed, "LOBBY_STORAGE_FAILED", message);
+  }
+  for (const auto& old_id : cleared_room_ids) {
+    lobby_cloud_delete(core, "/api/v1/lobby/rooms/" + old_id);
+  }
+  const bool shared = lobby_cloud_upsert_room(core, room);
+  return success({{"room", room}, {"rooms", rooms}, {"shared", shared}});
 }
 
 AclResult acl_lobby_room_remove(AclCore* core, const char* request_json) {
-  (void)core;
-  (void)request_json;
-  return failure(kNotImplemented, "NOT_OPEN_SOURCE", "联机服务未开源");
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error) || !reject_unknown_keys(request, {"id"}, error)) {
+    return error;
+  }
+  if (!request.contains("id") || !request["id"].is_string() || !valid_room_id(request["id"].get<std::string>())) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "id is invalid");
+  }
+  const std::string id = request["id"].get<std::string>();
+  nlohmann::json state;
+  std::string message;
+  if (!load_lobby_state(core, state, message)) {
+    return failure(kMultiplayerStorageFailed, "LOBBY_STORAGE_FAILED", message);
+  }
+  std::string account_id;
+  std::string username;
+  std::string login_code;
+  std::string login_message;
+  if (!lobby_account(core, account_id, username, login_code, login_message)) {
+    return failure(kFriendNotLoggedIn, login_code, login_message);
+  }
+  nlohmann::json& rooms = state["rooms"];
+  bool removed = false;
+  for (std::size_t index = 0; index < rooms.size(); ++index) {
+    if (rooms[index].is_object() && rooms[index].value("id", "") == id &&
+        rooms[index].value("hostAclId", "") == account_id) {
+      rooms.erase(rooms.begin() + static_cast<std::ptrdiff_t>(index));
+      removed = true;
+      break;
+    }
+  }
+  if (!removed) {
+    return failure(kRoomNotFound, "ROOM_NOT_FOUND", "房间不存在或已被删除");
+  }
+  if (!save_lobby_state(core, state, message)) {
+    return failure(kMultiplayerStorageFailed, "LOBBY_STORAGE_FAILED", message);
+  }
+  lobby_cloud_delete(core, "/api/v1/lobby/rooms/" + id);
+  return success({{"id", id}, {"removed", true}, {"rooms", rooms}});
+}
+
+
+AclResult acl_lobby_room_policy_set(AclCore* core, const char* request_json) {
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error) ||
+      !reject_unknown_keys(request, {"roomCode", "premiumOnly"}, error)) {
+    return error;
+  }
+  if (!request.contains("roomCode") || !request["roomCode"].is_string()) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "roomCode is required");
+  }
+  const std::string room_code = trim_ascii(request["roomCode"].get<std::string>());
+  if (room_code.empty() || !valid_text_field(room_code, 64)) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "房间 ID 无效");
+  }
+  const bool premium_only = request.value("premiumOnly", false);
+  if (!lobby_remote_enabled(core)) {
+    return success({{"shared", false}, {"roomCode", room_code}, {"premiumOnly", premium_only}});
+  }
+  std::string account_id;
+  std::string username;
+  std::string login_code;
+  std::string login_message;
+  if (!lobby_account(core, account_id, username, login_code, login_message)) {
+    return failure(kFriendNotLoggedIn, login_code, login_message);
+  }
+  CloudResponse response;
+  const bool sent = lobby_cloud_request(core, "POST", "/api/v1/lobby/room-policies",
+                                        {{"roomCode", room_code}, {"premiumOnly", premium_only}}, response, error);
+  const bool shared = sent && cloud_success(response);
+  return success({{"shared", shared}, {"roomCode", room_code}, {"premiumOnly", premium_only}});
+}
+
+AclResult acl_lobby_room_policy_get(AclCore* core, const char* request_json) {
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error) || !reject_unknown_keys(request, {"roomCode"}, error)) {
+    return error;
+  }
+  if (!request.contains("roomCode") || !request["roomCode"].is_string()) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "roomCode is required");
+  }
+  const std::string room_code = trim_ascii(request["roomCode"].get<std::string>());
+  if (room_code.empty() || !valid_text_field(room_code, 64)) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "房间 ID 无效");
+  }
+  if (!lobby_remote_enabled(core)) {
+    return success({{"roomCode", room_code}, {"premiumOnly", false}, {"shared", false}});
+  }
+  CloudResponse response;
+  if (!cloud_send("GET", "/api/v1/lobby/room-policies/" + url_encode(room_code), nlohmann::json(), "", response, error)) {
+    return failure(kCloudUnavailable, "CLOUD_UNAVAILABLE", "无法读取房间设置，请检查网络");
+  }
+  if (!cloud_success(response)) {
+    return success({{"roomCode", room_code}, {"premiumOnly", false}, {"shared", false}});
+  }
+  const bool premium_only = response.payload.value("premiumOnly", false);
+  return success({{"roomCode", room_code}, {"premiumOnly", premium_only}, {"shared", true}});
 }
 
 AclResult acl_lobby_server_publish(AclCore* core, const char* request_json) {
-  (void)core;
-  (void)request_json;
-  return failure(kNotImplemented, "NOT_OPEN_SOURCE", "联机服务未开源");
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error)) {
+    return error;
+  }
+  if (!reject_unknown_keys(request,
+                           {"id", "name", "description", "address", "port", "versionId", "maxPlayers", "category",
+                            "edition"},
+                           error)) {
+    return error;
+  }
+  std::string account_id;
+  std::string username;
+  std::string login_code;
+  std::string login_message;
+  if (!lobby_account(core, account_id, username, login_code, login_message)) {
+    return failure(kFriendNotLoggedIn, login_code, login_message);
+  }
+  if (!request.contains("name") || !request["name"].is_string() || !request.contains("address") ||
+      !request["address"].is_string()) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "name and address are required");
+  }
+  const std::string name = trim_ascii(request["name"].get<std::string>());
+  std::string description;
+  if (request.contains("description") && request["description"].is_string()) {
+    description = trim_ascii(request["description"].get<std::string>());
+  }
+  const std::string address = trim_ascii(request["address"].get<std::string>());
+  if (name.empty() || !valid_text_field(name, 96) || !valid_text_field(description, 240) || address.empty() ||
+      address.size() > 255 || has_control_characters(address)) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "服务器名称、描述或地址无效");
+  }
+  for (const unsigned char ch : address) {
+    const bool allowed = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                         ch == '.' || ch == ':' || ch == '-' || ch == '_';
+    if (!allowed) {
+      return failure(kInvalidArgument, "INVALID_ARGUMENT", "服务器地址包含无效字符");
+    }
+  }
+  if (lobby_text_rejected(name) || lobby_text_rejected(description)) {
+    return failure(kInvalidArgument, "CONTENT_REJECTED", "服务器名称或描述包含违规内容");
+  }
+  int port = 25565;
+  if (request.contains("port") && request["port"].is_number_integer()) {
+    port = request["port"].get<int>();
+  }
+  if (port < 1 || port > 65535) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "port must be between 1 and 65535");
+  }
+  int max_players = 20;
+  if (request.contains("maxPlayers") && request["maxPlayers"].is_number_integer()) {
+    max_players = request["maxPlayers"].get<int>();
+  }
+  if (max_players < 1 || max_players > 100000) {
+    max_players = 20;
+  }
+  std::string version_id = request.value("versionId", "");
+  if (!valid_text_field(version_id, 128)) {
+    version_id.clear();
+  }
+  std::string edition = request.value("edition", "java");
+  if (!valid_edition(edition)) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "edition must be java or bedrock");
+  }
+  const std::string category = sanitize_lobby_category(request.value("category", ""));
+  nlohmann::json state;
+  std::string message;
+  if (!load_lobby_state(core, state, message)) {
+    return failure(kMultiplayerStorageFailed, "LOBBY_STORAGE_FAILED", message);
+  }
+  nlohmann::json& servers = state["servers"];
+  const long long now = epoch_seconds_now();
+  std::string server_id;
+  std::optional<std::size_t> existing;
+  if (request.contains("id") && request["id"].is_string()) {
+    const std::string wanted = request["id"].get<std::string>();
+    for (std::size_t index = 0; index < servers.size(); ++index) {
+      if (servers[index].is_object() && servers[index].value("id", "") == wanted) {
+        const std::string owner = servers[index].value("hostAclId", "");
+        const bool can_edit = account_id.empty() ? owner.empty() : (owner == account_id || owner.empty());
+        if (can_edit) {
+          existing = index;
+          server_id = wanted;
+          break;
+        }
+      }
+    }
+  }
+  long long created_at = now;
+  if (existing.has_value()) {
+    created_at = servers[*existing].value("createdAt", now);
+    servers.erase(servers.begin() + static_cast<std::ptrdiff_t>(*existing));
+  } else {
+    server_id = next_local_id("server");
+  }
+  nlohmann::json server = {
+      {"id", server_id},
+      {"name", name},
+      {"description", description},
+      {"address", address},
+      {"port", port},
+      {"versionId", version_id},
+      {"edition", edition},
+      {"maxPlayers", max_players},
+      {"category", category},
+      {"host", username},
+      {"hostAclId", account_id},
+      {"official", false},
+      {"createdAt", created_at},
+      {"updatedAt", now},
+  };
+  servers.push_back(server);
+  if (!save_lobby_state(core, state, message)) {
+    return failure(kMultiplayerStorageFailed, "LOBBY_STORAGE_FAILED", message);
+  }
+  const bool shared = !account_id.empty() && lobby_cloud_upsert_server(core, server);
+  return success({{"server", server}, {"servers", servers}, {"shared", shared}});
 }
 
 AclResult acl_lobby_server_remove(AclCore* core, const char* request_json) {
-  (void)core;
-  (void)request_json;
-  return failure(kNotImplemented, "NOT_OPEN_SOURCE", "联机服务未开源");
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error) || !reject_unknown_keys(request, {"id"}, error)) {
+    return error;
+  }
+  if (!request.contains("id") || !request["id"].is_string() || !valid_room_id(request["id"].get<std::string>())) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "id is invalid");
+  }
+  const std::string id = request["id"].get<std::string>();
+  std::string account_id;
+  std::string username;
+  std::string login_code;
+  std::string login_message;
+  if (!lobby_account(core, account_id, username, login_code, login_message)) {
+    account_id.clear();
+  }
+  nlohmann::json state;
+  std::string message;
+  if (!load_lobby_state(core, state, message)) {
+    return failure(kMultiplayerStorageFailed, "LOBBY_STORAGE_FAILED", message);
+  }
+  nlohmann::json& servers = state["servers"];
+  bool removed = false;
+  bool remove_remote = false;
+  for (std::size_t index = 0; index < servers.size(); ++index) {
+    if (servers[index].is_object() && servers[index].value("id", "") == id) {
+      const std::string owner = servers[index].value("hostAclId", "");
+      const bool can_remove = account_id.empty() ? owner.empty() : (owner == account_id || owner.empty());
+      if (can_remove) {
+        remove_remote = !owner.empty() && owner == account_id;
+        servers.erase(servers.begin() + static_cast<std::ptrdiff_t>(index));
+        removed = true;
+        break;
+      }
+    }
+  }
+  if (!removed) {
+    return failure(kRoomNotFound, "SERVER_NOT_FOUND", "服务器不存在或已被删除");
+  }
+  if (!save_lobby_state(core, state, message)) {
+    return failure(kMultiplayerStorageFailed, "LOBBY_STORAGE_FAILED", message);
+  }
+  if (remove_remote) {
+    lobby_cloud_delete(core, "/api/v1/lobby/servers/" + id);
+  }
+  return success({{"id", id}, {"removed", true}, {"servers", servers}});
+}
+
+AclResult acl_multiplayer_lan_alive(AclCore* core, const char* request_json) {
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error) || !reject_unknown_keys(request, {}, error)) {
+    return error;
+  }
+  AppConfig config;
+  if (!load_config(core, config, error)) {
+    return error;
+  }
+  const fs::path log_path = current_version_game_dir(core, config) / "logs" / "latest.log";
+  std::error_code ec;
+  if (!fs::exists(log_path, ec)) {
+    return success({{"known", false}, {"alive", true}, {"reason", "no_log"}});
+  }
+  const std::string content = read_file_tail(log_path, 262144, 2000);
+  auto last_index = [&](const std::vector<std::string>& needles) -> std::size_t {
+    std::size_t latest = std::string::npos;
+    for (const auto& needle : needles) {
+      const std::size_t pos = content.rfind(needle);
+      if (pos != std::string::npos && (latest == std::string::npos || pos > latest)) {
+        latest = pos;
+      }
+    }
+    return latest;
+  };
+  const std::size_t started = last_index({"Started on port ", "Local game hosted on port", "已开启局域网"});
+  const std::size_t stopped = last_index({"Stopping server", "Stopping!", "Stopping integrated server"});
+  if (started == std::string::npos) {
+    return success({{"known", false}, {"alive", true}, {"reason", "no_lan_start"}});
+  }
+  const bool alive = stopped == std::string::npos || started > stopped;
+  int host_port = 0;
+  if (alive) {
+    const std::size_t line_end = content.find('\n', started);
+    const std::string segment = content.substr(started, line_end == std::string::npos ? std::string::npos : line_end - started);
+    const std::size_t digit = segment.find_first_of("0123456789");
+    if (digit != std::string::npos) {
+      const std::size_t digit_end = segment.find_first_not_of("0123456789", digit);
+      const std::string port_text = segment.substr(digit, digit_end == std::string::npos ? std::string::npos : digit_end - digit);
+      host_port = std::atoi(port_text.c_str());
+      if (host_port < 1 || host_port > 65535) {
+        host_port = 0;
+      }
+    }
+  }
+  return success({{"known", true}, {"alive", alive}, {"hostPort", host_port}});
 }
 
 AclResult acl_multiplayer_scan_lan(AclCore* core, const char* request_json) {
-  (void)core;
-  (void)request_json;
-  return failure(kNotImplemented, "NOT_OPEN_SOURCE", "联机服务未开源");
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error)) {
+    return error;
+  }
+  if (!reject_unknown_keys(request, {"timeoutMs", "port"}, error)) {
+    return error;
+  }
+  int timeout_ms = 1200;
+  if (request.contains("timeoutMs")) {
+    if (!request["timeoutMs"].is_number_integer()) {
+      return failure(kInvalidArgument, "INVALID_ARGUMENT", "timeoutMs must be an integer");
+    }
+    timeout_ms = request["timeoutMs"].get<int>();
+    if (timeout_ms < 100 || timeout_ms > 5000) {
+      return failure(kInvalidArgument, "INVALID_ARGUMENT", "timeoutMs must be between 100 and 5000");
+    }
+  }
+  int port = 4445;
+  if (request.contains("port")) {
+    if (!request["port"].is_number_integer()) {
+      return failure(kInvalidArgument, "INVALID_ARGUMENT", "port must be an integer");
+    }
+    port = request["port"].get<int>();
+    if (port < 1 || port > 65535) {
+      return failure(kInvalidArgument, "INVALID_ARGUMENT", "port must be between 1 and 65535");
+    }
+  }
+  nlohmann::json rooms;
+  bool multicast_joined = false;
+  std::string message;
+  if (!scan_lan_rooms(port, timeout_ms, rooms, multicast_joined, message)) {
+    return failure(kLanScanFailed, "LAN_SCAN_FAILED", message);
+  }
+  return success({
+      {"rooms", rooms},
+      {"port", port},
+      {"timeoutMs", timeout_ms},
+      {"multicastJoined", multicast_joined},
+      {"localAddress", local_lan_address()},
+  });
 }
 
 AclResult acl_multiplayer_probe_stun(AclCore* core, const char* request_json) {
-  (void)core;
-  (void)request_json;
-  return failure(kNotImplemented, "NOT_OPEN_SOURCE", "联机服务未开源");
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error)) {
+    return error;
+  }
+  if (!reject_unknown_keys(request, {"server", "timeoutMs"}, error)) {
+    return error;
+  }
+  std::string server = "stun.miwifi.com:3478";
+  if (request.contains("server")) {
+    if (!request["server"].is_string()) {
+      return failure(kInvalidArgument, "INVALID_ARGUMENT", "server must be a string");
+    }
+    server = trim_ascii(request["server"].get<std::string>());
+    if (server.empty() || server.size() > 255) {
+      return failure(kInvalidArgument, "INVALID_ARGUMENT", "server must be 1 to 255 characters");
+    }
+  }
+  int timeout_ms = 2500;
+  if (request.contains("timeoutMs")) {
+    if (!request["timeoutMs"].is_number_integer()) {
+      return failure(kInvalidArgument, "INVALID_ARGUMENT", "timeoutMs must be an integer");
+    }
+    timeout_ms = request["timeoutMs"].get<int>();
+    if (timeout_ms < 200 || timeout_ms > 8000) {
+      return failure(kInvalidArgument, "INVALID_ARGUMENT", "timeoutMs must be between 200 and 8000");
+    }
+  }
+  std::string validated_host;
+  int validated_port = 0;
+  if (!parse_stun_server(server, validated_host, validated_port)) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "STUN 服务器地址格式应为 主机:端口");
+  }
+  nlohmann::json result;
+  std::string message;
+  if (!probe_stun_endpoint(server, timeout_ms, result, message)) {
+    return failure(kStunFailed, "STUN_FAILED", message);
+  }
+  return success(result);
+}
+
+constexpr const char* kTerracottaVersion = "0.4.2";
+
+struct TerracottaAsset {
+  const char* name;
+  const char* sha256;
+  std::uint64_t size;
+  const char* mirrorUrl;
+};
+
+TerracottaAsset terracotta_asset_for_platform() {
+#if defined(_WIN32)
+#if defined(_M_ARM64) || defined(__aarch64__)
+  return {"terracotta-0.4.2-windows-arm64-pkg.tar.gz",
+          "acfab0a87a02dedc6dab7c05303186c8907f56f815548b693fb3324358da7d14", 7211225ULL,
+          "https://aka.doubaocdn.com/s/DdQugLgsh1"};
+#else
+  return {"terracotta-0.4.2-windows-x86_64-pkg.tar.gz",
+          "07ebe139e3ca5f74576e58b1a96efe59abdfbe148d3f1a49bfdca8b6f70745f0", 8135914ULL,
+          "https://aka.doubaocdn.com/s/DnYvE6bWsx"};
+#endif
+#elif defined(__APPLE__)
+#if defined(__aarch64__) || defined(__arm64__)
+  return {"terracotta-0.4.2-macos-arm64-pkg.tar.gz",
+          "13de7f9ce8733971b23493fabbe7e16d480f1e0d16a6265b4861f5a01bbecb60", 12320189ULL,
+          "https://aka.doubaocdn.com/s/kTFzVL66h7"};
+#else
+  return {"terracotta-0.4.2-macos-x86_64-pkg.tar.gz",
+          "16306157d89423ce79fa901cdb75a6386ec1a9b1bd43a5d47c2c47cf01a16b86", 14738467ULL,
+          "https://aka.doubaocdn.com/s/5ryoke2iO0"};
+#endif
+#elif defined(__FreeBSD__)
+  return {"terracotta-0.4.2-freebsd-x86_64-pkg.tar.gz",
+          "cb5fe619af8690aaf39372ed266b69a1e617475edc86b1b54c9f385f457a81c7", 8905327ULL, ""};
+#else
+#if defined(__aarch64__)
+  return {"terracotta-0.4.2-linux-arm64-pkg.tar.gz",
+          "845285ff264ac5fbc16db1a1605ad190e7fa64196516068cc309de5a1d2bf66d", 8834068ULL,
+          "https://aka.doubaocdn.com/s/Rh7sc0TFGy"};
+#elif defined(__loongarch64) || defined(__loongarch__)
+  return {"terracotta-0.4.2-linux-loongarch64-pkg.tar.gz",
+          "09bccb5537b9b79752fb1af9d4dee82483691d00b2fbf07d4eaa31f6dd2cee82", 8258813ULL, ""};
+#elif defined(__riscv) && __riscv_xlen == 64
+  return {"terracotta-0.4.2-linux-riscv64-pkg.tar.gz",
+          "58767a9e8b6cc9a3cf9122d14ff0eab224867cf10e77d88c9a226fe9f77e19c2", 8844553ULL, ""};
+#else
+  return {"terracotta-0.4.2-linux-x86_64-pkg.tar.gz",
+          "675c4fd6c74d49ed8165151ba2be5b6582e0af20fb6d912074543c2484b1e10a", 10165199ULL,
+          "https://aka.doubaocdn.com/s/BKdKUwvXtQ"};
+#endif
+#endif
+}
+
+void emit_terracotta_progress(AclCore* core, const char* phase, double percent, std::uint64_t downloaded,
+                              std::uint64_t total, double speed, const char* label) {
+  emit_event(core, "terracotta.install.progress",
+             {{"phase", phase}, {"percent", percent}, {"downloadedBytes", downloaded}, {"totalBytes", total},
+              {"speedBytesPerSecond", speed}, {"label", label}});
+}
+
+bool download_terracotta_archive(AclCore* core, const TerracottaAsset& asset, const fs::path& archive,
+                                 std::string& error_message) {
+  std::error_code ec;
+  const std::string official_url =
+      "https://github.com/burningtnt/Terracotta/releases/download/v0.4.2/" + std::string(asset.name);
+  std::vector<std::string> urls;
+  if (asset.mirrorUrl != nullptr && asset.mirrorUrl[0] != '\0') {
+    urls.push_back(asset.mirrorUrl);
+  }
+  urls.push_back(official_url);
+  urls.push_back("https://ghproxy.net/" + official_url);
+  for (const auto& url : urls) {
+    if (g_terracotta_install_cancel.load(std::memory_order_relaxed)) {
+      fs::remove(archive, ec);
+      error_message = "CANCELLED";
+      return false;
+    }
+    fs::remove(archive, ec);
+#ifdef _WIN32
+    const std::string command = "curl -fsSL --retry 2 --retry-delay 1 --connect-timeout 10 --max-time 600 -o " +
+                                shell_quote_double(path_utf8(archive)) + " " + shell_quote_double(url) + " >NUL 2>NUL";
+#else
+    const std::string command = "curl -fsSL --retry 2 --retry-delay 1 --connect-timeout 10 --max-time 600 -o " +
+                                shell_quote_single(path_utf8(archive)) + " " + shell_quote_single(url) + " >/dev/null 2>&1";
+#endif
+    std::atomic<int> exit_status{-1};
+    std::atomic<bool> finished{false};
+    std::atomic<bool> cancelled{false};
+    std::thread worker([&]() {
+      bool flag = false;
+      const int status = run_shell_command_cancellable(command.c_str(), &g_terracotta_install_cancel, &flag);
+      exit_status.store(status, std::memory_order_relaxed);
+      cancelled.store(flag, std::memory_order_relaxed);
+      finished.store(true, std::memory_order_release);
+    });
+    const auto started_at = std::chrono::steady_clock::now();
+    std::uint64_t last_bytes = 0;
+    while (!finished.load(std::memory_order_acquire)) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(250));
+      if (finished.load(std::memory_order_acquire)) break;
+      const auto now = std::chrono::steady_clock::now();
+      const double elapsed = std::max(0.05, std::chrono::duration<double>(now - started_at).count());
+      std::uintmax_t current = 0;
+      if (fs::exists(archive, ec)) {
+        current = fs::file_size(archive, ec);
+        if (ec) current = 0;
+      }
+      const std::uint64_t downloaded = static_cast<std::uint64_t>(current);
+      if (downloaded == last_bytes && downloaded == 0 && elapsed < 1.2) continue;
+      last_bytes = downloaded;
+      const double speed = static_cast<double>(downloaded) / elapsed;
+      const double percent = asset.size > 0
+                                 ? std::min(90.0, static_cast<double>(downloaded) * 90.0 / static_cast<double>(asset.size))
+                                 : std::min(85.0, static_cast<double>(downloaded) / (80.0 * 1024.0));
+      const double shown_percent = asset.size > 0 && downloaded >= asset.size ? 92.0 : percent;
+      emit_terracotta_progress(core, "downloading", shown_percent, downloaded, asset.size, speed,
+                               "正在下载陶瓦联机组件");
+    }
+    worker.join();
+    if (cancelled.load(std::memory_order_relaxed) || g_terracotta_install_cancel.load(std::memory_order_relaxed)) {
+      fs::remove(archive, ec);
+      error_message = "CANCELLED";
+      return false;
+    }
+    if (exit_status.load(std::memory_order_relaxed) != 0 || !fs::exists(archive, ec)) {
+      fs::remove(archive, ec);
+      continue;
+    }
+    const std::uintmax_t size = fs::file_size(archive, ec);
+    if (ec || size == 0) {
+      fs::remove(archive, ec);
+      continue;
+    }
+    bool hashed = false;
+    const std::string digest = sha256_file_hex(archive, hashed);
+    if (hashed && to_lower_ascii(digest) == asset.sha256) {
+      return true;
+    }
+    fs::remove(archive, ec);
+  }
+  error_message = "陶瓦联机组件下载失败，请检查网络后重试";
+  return false;
+}
+
+constexpr long long kTerracottaNodesTtlSeconds = 600;
+std::mutex g_terracotta_nodes_mutex;
+std::vector<std::string> g_terracotta_nodes_cache;
+std::chrono::steady_clock::time_point g_terracotta_nodes_last_attempt{};
+bool g_terracotta_nodes_attempted = false;
+
+// Mirrors HMCL: fetch the maintained Terracotta public-node list
+// (https://terracotta.glavo.site/nodes) instead of pinning a stale hardcoded
+// set.  Terracotta itself always appends its own built-in public nodes, so an
+// empty cache still works when the list endpoint is unreachable.
+std::vector<std::string> terracotta_public_nodes(bool allow_fetch) {
+  std::lock_guard<std::mutex> lock(g_terracotta_nodes_mutex);
+  const auto now = std::chrono::steady_clock::now();
+  const long long age = g_terracotta_nodes_attempted
+                            ? std::chrono::duration_cast<std::chrono::seconds>(now - g_terracotta_nodes_last_attempt).count()
+                            : kTerracottaNodesTtlSeconds + 1;
+  if (allow_fetch && (age < 0 || age >= kTerracottaNodesTtlSeconds)) {
+    g_terracotta_nodes_attempted = true;
+    g_terracotta_nodes_last_attempt = now;
+    HttpResponse response;
+    std::string error_message;
+    if (http_send("GET", "https://terracotta.glavo.site/nodes", "", {"Accept: application/json"}, response, error_message, 4,
+                  6) &&
+        response.status >= 200 && response.status < 300) {
+      nlohmann::json parsed = nlohmann::json::parse(response.body, nullptr, false);
+      if (parsed.is_array()) {
+        std::vector<std::string> nodes;
+        for (const auto& entry : parsed) {
+          std::string node;
+          if (entry.is_object() && entry.contains("url") && entry["url"].is_string()) {
+            node = entry["url"].get<std::string>();
+          } else if (entry.is_string()) {
+            node = entry.get<std::string>();
+          }
+          if (node.size() > 256 || (node.rfind("tcp://", 0) != 0 && node.rfind("https://", 0) != 0)) {
+            continue;
+          }
+          if (std::find(nodes.begin(), nodes.end(), node) == nodes.end()) {
+            nodes.push_back(node);
+          }
+        }
+        if (!nodes.empty()) {
+          g_terracotta_nodes_cache = std::move(nodes);
+        }
+      }
+    }
+  }
+  return g_terracotta_nodes_cache;
+}
+
+std::string terracotta_public_nodes_query() {
+  std::string query;
+  for (const auto& node : terracotta_public_nodes(true)) {
+    query += "&public_nodes=" + url_encode(node);
+  }
+  return query;
+}
+
+fs::path terracotta_runtime_dir(const AclCore* core) {
+  return acl_dir(core) / "runtimes" / "terracotta";
+}
+
+fs::path terracotta_binary_path(const AclCore* core) {
+  std::error_code ec;
+  const fs::path dir = terracotta_runtime_dir(core);
+#ifdef _WIN32
+  const fs::path preferred = dir / "terracotta.exe";
+#else
+  const fs::path preferred = dir / "terracotta";
+#endif
+  if (fs::is_regular_file(preferred, ec)) {
+    return preferred;
+  }
+  if (fs::is_directory(dir, ec)) {
+    for (const auto& entry : fs::directory_iterator(dir, ec)) {
+      if (!entry.is_regular_file(ec)) {
+        continue;
+      }
+      const std::string name = path_utf8(entry.path().filename());
+      const std::string lower = lowercase_ascii(name);
+      if (lower.rfind("terracotta-", 0) == 0 && lower.find(".tar.gz") == std::string::npos &&
+          (lower.size() < 4 || lower.compare(lower.size() - 4, 4, ".pkg") != 0)) {
+        return entry.path();
+      }
+    }
+  }
+  return {};
+}
+
+fs::path terracotta_instance_dir(AclCore* core) {
+  if (core->terracottaInstanceDir.empty()) {
+    // Terracotta keeps a global mutex and state under the OS temp directory.
+    // A second launcher in the same temp directory becomes a "secondary" that
+    // proxies every request to the first daemon, so opening host + guest on one
+    // PC makes the guest reset the host's room. Give every core its own TMPDIR
+    // (and its own port file) just like isolated HMCL launches.
+    std::error_code ec;
+    const fs::path base = terracotta_runtime_dir(core) / "instances";
+    fs::create_directories(base, ec);
+    static std::atomic<std::uint64_t> instance_serial{0};
+    const std::uint64_t now_ticks = static_cast<std::uint64_t>(
+        std::chrono::high_resolution_clock::now().time_since_epoch().count());
+    const std::uint64_t serial = instance_serial.fetch_add(1, std::memory_order_relaxed);
+#ifdef _WIN32
+    const unsigned long pid_value = static_cast<unsigned long>(GetCurrentProcessId());
+#else
+    const unsigned long pid_value = static_cast<unsigned long>(getpid());
+#endif
+    const fs::path dir = base / ("i-" + std::to_string(pid_value) + "-" + std::to_string(now_ticks) + "-" + std::to_string(serial));
+    fs::create_directories(dir, ec);
+    core->terracottaInstanceDir = path_utf8(dir);
+  }
+  return fs::path(core->terracottaInstanceDir);
+}
+
+fs::path terracotta_port_file(AclCore* core) {
+  if (core->terracottaPortFile.empty()) {
+    const fs::path dir = terracotta_instance_dir(core);
+    core->terracottaPortFile = path_utf8(dir / "hmcl-port.json");
+  }
+  return fs::path(core->terracottaPortFile);
+}
+
+#ifdef __APPLE__
+bool terracotta_macos_pkg_installed() {
+  std::error_code ec;
+  return fs::exists("/Applications/terracotta.app", ec) ||
+         fs::exists("/Library/LaunchAgents/net.burningtnt.terracotta.daemon.plist", ec);
+}
+
+std::string applescript_quoted_string(const std::string& value) {
+  std::string out = "\"";
+  for (const char ch : value) {
+    if (ch == '\\' || ch == '"') {
+      out.push_back('\\');
+    }
+    out.push_back(ch);
+  }
+  out.push_back('"');
+  return out;
+}
+
+bool install_terracotta_macos_pkg(const fs::path& dir, std::string& error_message) {
+  std::error_code ec;
+  fs::path pkg_path;
+  if (fs::is_directory(dir, ec)) {
+    for (const auto& entry : fs::directory_iterator(dir, ec)) {
+      if (!entry.is_regular_file(ec)) {
+        continue;
+      }
+      const std::string lower = lowercase_ascii(path_utf8(entry.path().filename()));
+      if (lower.size() > 4 && lower.compare(lower.size() - 4, 4, ".pkg") == 0) {
+        pkg_path = entry.path();
+        break;
+      }
+    }
+  }
+  if (pkg_path.empty()) {
+    error_message = "陶瓦 macOS 安装包缺失";
+    return false;
+  }
+  const std::string script = "do shell script \"installer -pkg \" & quoted form of " +
+                             applescript_quoted_string(path_utf8(pkg_path)) + " & \" -target /\" with prompt " +
+                             applescript_quoted_string("ACL 需要管理员权限来安装陶瓦联机组件的系统组件") +
+                             " with administrator privileges";
+  const std::string command = "osascript -e " + shell_quote_single(script);
+  const int status = run_shell_command(command.c_str());
+  if (status != 0) {
+    error_message = "安装陶瓦联机组件失败或已取消管理员授权";
+    return false;
+  }
+  return true;
+}
+#endif
+
+bool install_terracotta_runtime(AclCore* core, nlohmann::json& payload, std::string& error_message) {
+  g_terracotta_install_cancel.store(false, std::memory_order_relaxed);
+  emit_terracotta_progress(core, "checking", 2.0, 0, 0, 0.0, "正在检查陶瓦联机组件");
+  const fs::path existing = terracotta_binary_path(core);
+  bool existing_ready = !existing.empty();
+#ifdef __APPLE__
+  // The macOS bundle also ships a signed .pkg that installs the LaunchAgent
+  // used by Terracotta's `--hmcl` daemon mode.  A binary extracted by an older
+  // build without that package cannot start, so reinstall in that case.
+  if (existing_ready && !terracotta_macos_pkg_installed()) {
+    std::error_code stale_ec;
+    fs::remove(existing, stale_ec);
+    existing_ready = false;
+  }
+#endif
+  if (existing_ready) {
+    emit_terracotta_progress(core, "done", 100.0, 0, 0, 0.0, "陶瓦联机组件已就绪");
+    payload = {{"installed", true}, {"version", kTerracottaVersion}, {"path", path_utf8(existing)}};
+    return true;
+  }
+  const bool was_running = !core->terracottaPort.empty();
+  std::error_code ec;
+  const fs::path dir = terracotta_runtime_dir(core);
+  fs::create_directories(dir, ec);
+  if (ec) {
+    error_message = "无法创建陶瓦运行目录";
+    return false;
+  }
+  const TerracottaAsset asset = terracotta_asset_for_platform();
+  const fs::path archive = dir / asset.name;
+  auto cleanup_cancelled = [&](bool preserve_downloaded) {
+    std::error_code cleanup_ec;
+    if (!preserve_downloaded) {
+      fs::remove(archive, cleanup_ec);
+      if (!was_running) {
+        fs::remove_all(dir, cleanup_ec);
+      }
+      return;
+    }
+    // 下载已完成并校验通过：取消创建时保留已下载的陶瓦包，只清理本次解压出的半成品。
+    if (!was_running && fs::is_directory(dir, cleanup_ec)) {
+      for (const auto& entry : fs::directory_iterator(dir, cleanup_ec)) {
+        if (entry.path() != archive) {
+          fs::remove_all(entry.path(), cleanup_ec);
+        }
+        cleanup_ec.clear();
+      }
+    }
+  };
+  auto cancelled = [&]() { return g_terracotta_install_cancel.load(std::memory_order_relaxed); };
+  bool need_download = true;
+  if (fs::is_regular_file(archive, ec)) {
+    bool cached_hashed = false;
+    const std::string cached_digest = sha256_file_hex(archive, cached_hashed);
+    need_download = !cached_hashed || to_lower_ascii(cached_digest) != asset.sha256;
+  }
+  if (need_download) {
+    if (!download_terracotta_archive(core, asset, archive, error_message)) {
+      if (error_message == "CANCELLED" || cancelled()) {
+        cleanup_cancelled(false);
+        error_message = "CANCELLED";
+      }
+      return false;
+    }
+  }
+  if (cancelled()) {
+    cleanup_cancelled(true);
+    error_message = "CANCELLED";
+    return false;
+  }
+  emit_terracotta_progress(core, "verifying", 94.0, asset.size, asset.size, 0.0, "正在校验陶瓦联机组件");
+  bool hashed = false;
+  const std::string digest = sha256_file_hex(archive, hashed);
+  if (!hashed || to_lower_ascii(digest) != asset.sha256) {
+    fs::remove(archive, ec);
+    error_message = "陶瓦发行包 SHA-256 校验失败";
+    return false;
+  }
+  emit_terracotta_progress(core, "extracting", 97.0, asset.size, asset.size, 0.0, "正在解压陶瓦联机组件");
+#ifdef _WIN32
+  const std::string command = "tar -xzf " + shell_quote_double(path_utf8(archive)) + " -C " + shell_quote_double(path_utf8(dir)) +
+                              " >NUL 2>NUL";
+#else
+  const std::string command = "tar -xzf " + shell_quote_single(path_utf8(archive)) + " -C " + shell_quote_single(path_utf8(dir)) +
+                              " >/dev/null 2>&1";
+#endif
+  bool tar_cancelled = false;
+  const int tar_status = run_shell_command_cancellable(command.c_str(), &g_terracotta_install_cancel, &tar_cancelled);
+  if (tar_cancelled || cancelled()) {
+    cleanup_cancelled(true);
+    error_message = "CANCELLED";
+    return false;
+  }
+  if (tar_status != 0) {
+    error_message = "陶瓦发行包解压失败";
+    return false;
+  }
+  fs::path extracted = terracotta_binary_path(core);
+  if (extracted.empty()) {
+    error_message = "陶瓦发行包中未找到可执行文件";
+    return false;
+  }
+#ifdef _WIN32
+  const fs::path target = dir / "terracotta.exe";
+#else
+  const fs::path target = dir / "terracotta";
+#endif
+  if (extracted != target) {
+    fs::rename(extracted, target, ec);
+    if (ec) {
+      fs::copy_file(extracted, target, fs::copy_options::overwrite_existing, ec);
+      if (!ec) {
+        fs::remove(extracted, ec);
+      }
+    }
+    extracted = target;
+  }
+#ifndef _WIN32
+  fs::permissions(extracted, fs::perms::owner_all, fs::perm_options::add, ec);
+#endif
+#ifdef __APPLE__
+  emit_terracotta_progress(core, "installing", 98.5, asset.size, asset.size, 0.0, "正在安装陶瓦联机组件");
+  if (!install_terracotta_macos_pkg(dir, error_message)) {
+    return false;
+  }
+#endif
+  fs::remove(archive, ec);
+  emit_terracotta_progress(core, "done", 100.0, asset.size, asset.size, 0.0, "陶瓦联机组件已就绪");
+  payload = {{"installed", true}, {"version", kTerracottaVersion}, {"path", path_utf8(extracted)}};
+  return true;
+}
+
+bool terracotta_http(AclCore* core, const std::string& path, const std::string& method, nlohmann::json& parsed,
+                     std::string& error_message, int* status_out = nullptr) {
+  if (status_out != nullptr) {
+    *status_out = 0;
+  }
+  if (core->terracottaPort.empty()) {
+    error_message = "陶瓦服务尚未启动";
+    return false;
+  }
+  const std::string url = "http://127.0.0.1:" + core->terracottaPort + path;
+  HttpResponse response;
+  if (!http_send(method, url, "", {"Accept: application/json"}, response, error_message)) {
+    return false;
+  }
+  if (status_out != nullptr) {
+    *status_out = static_cast<int>(response.status);
+  }
+  if (response.status < 200 || response.status >= 300) {
+    error_message = "陶瓦服务返回 HTTP " + std::to_string(response.status);
+    return false;
+  }
+  if (response.body.empty()) {
+    parsed = nlohmann::json::object();
+    return true;
+  }
+  parsed = nlohmann::json::parse(response.body, nullptr, false);
+  if (parsed.is_discarded()) {
+    error_message = "陶瓦服务返回了无效响应";
+    return false;
+  }
+  return true;
+}
+
+bool ensure_terracotta_process(AclCore* core, std::string& error_message) {
+  if (!core->terracottaPort.empty()) {
+    nlohmann::json probe;
+    if (terracotta_http(core, "/meta", "GET", probe, error_message)) {
+      return true;
+    }
+    core->terracottaPort.clear();
+  }
+
+  const fs::path binary = terracotta_binary_path(core);
+  if (binary.empty()) {
+    error_message = "陶瓦运行包尚未安装";
+    return false;
+  }
+  std::error_code ec;
+  const fs::path port_file = terracotta_port_file(core);
+  fs::remove(port_file, ec);
+  core->terracottaRuntimeVersion.clear();
+  std::string spawn_error;
+  const fs::path instance_dir = terracotta_instance_dir(core);
+  std::vector<std::pair<std::string, std::string>> terracotta_env;
+#ifdef _WIN32
+  terracotta_env.push_back({"TEMP", path_utf8(instance_dir)});
+  terracotta_env.push_back({"TMP", path_utf8(instance_dir)});
+#elif defined(__APPLE__)
+  // macOS 的 --hmcl 模式通过 LaunchAgent 守护进程转发端口；守护进程与 CLI
+  // 必须使用同一个真实 HOME 才能读取 terracotta.lock。不要覆盖 HOME/TMPDIR。
+#else
+  terracotta_env.push_back({"TMPDIR", path_utf8(instance_dir)});
+#endif
+  const long long pid = spawn_detached_with_env(path_utf8(binary), {"--hmcl", path_utf8(port_file)},
+                                                path_utf8(instance_dir), terracotta_env, spawn_error);
+  if (pid < 0) {
+    error_message = spawn_error.empty() ? "无法启动陶瓦本地服务" : spawn_error;
+    return false;
+  }
+  int port = 0;
+  for (int attempt = 0; attempt < 300; ++attempt) {
+    if (fs::exists(port_file, ec)) {
+      std::ifstream input(port_file, std::ios::binary);
+      nlohmann::json parsed = nlohmann::json::parse(input, nullptr, false);
+      if (!parsed.is_discarded() && parsed.is_object()) {
+        if (parsed.contains("port") && parsed["port"].is_number_integer()) {
+          port = parsed["port"].get<int>();
+        } else if (parsed.contains("port") && parsed["port"].is_string()) {
+          port = std::atoi(parsed["port"].get<std::string>().c_str());
+        }
+        if (port > 0 && port < 65536) {
+          break;
+        }
+      }
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  }
+  if (port <= 0) {
+    error_message = "等待陶瓦本地服务就绪超时";
+    return false;
+  }
+  core->terracottaPort = std::to_string(port);
+  bool meta_ready = false;
+  nlohmann::json meta;
+  std::string meta_error;
+  for (int attempt = 0; attempt < 30; ++attempt) {
+    if (terracotta_http(core, "/meta", "GET", meta, meta_error)) {
+      meta_ready = true;
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  }
+  if (!meta_ready) {
+    core->terracottaPort.clear();
+    core->terracottaPid = -1;
+    error_message = "陶瓦本地服务启动后未响应，请重试";
+    return false;
+  }
+  core->terracottaPid = pid;
+  emit_event(core, "terracotta.started", {{"port", port}, {"pid", pid}, {"version", kTerracottaVersion}});
+  return true;
+}
+
+nlohmann::json terracotta_status_payload(AclCore* core) {
+  const fs::path binary = terracotta_binary_path(core);
+  nlohmann::json payload = {
+      {"installed", !binary.empty()},
+      {"version", kTerracottaVersion},
+      {"running", false},
+      {"port", core->terracottaPort.empty() ? 0 : std::atoi(core->terracottaPort.c_str())},
+      {"profile", core->terracottaProfile},
+      {"room", core->terracottaRoom},
+      {"phase", "idle"},
+      {"profiles", nlohmann::json::array()},
+      {"transport", "terracotta-p2p"},
+      {"natTraversal", true},
+      {"publicNodes", terracotta_public_nodes(false)},
+      {"license", "AGPL-3.0-or-later"},
+      {"source", "https://github.com/burningtnt/Terracotta"},
+  };
+  if (!core->terracottaPort.empty()) {
+    nlohmann::json state;
+    std::string message;
+    if (terracotta_http(core, "/state", "GET", state, message) && state.is_object()) {
+      payload["running"] = true;
+      payload["state"] = state;
+      payload["phase"] = state.value("state", "waiting");
+      if (core->terracottaRuntimeVersion.empty()) {
+        nlohmann::json meta;
+        std::string meta_message;
+        if (terracotta_http(core, "/meta", "GET", meta, meta_message) && meta.is_object() && meta.contains("version") &&
+            meta["version"].is_string()) {
+          core->terracottaRuntimeVersion = meta["version"].get<std::string>();
+        }
+      }
+      if (!core->terracottaRuntimeVersion.empty()) {
+        payload["runtimeVersion"] = core->terracottaRuntimeVersion;
+      }
+      if (state.contains("index") && state["index"].is_number_integer()) {
+        payload["index"] = state["index"].get<int>();
+      }
+      if (state.contains("room") && state["room"].is_string()) {
+        payload["room"] = state["room"].get<std::string>();
+      } else if (state.contains("room") && state["room"].is_object()) {
+        const auto& room = state["room"];
+        if (room.contains("id") && room["id"].is_string()) {
+          payload["room"] = room["id"].get<std::string>();
+        }
+      }
+      if (state.contains("type") && state["type"].is_number_integer()) {
+        payload["type"] = state["type"].get<int>();
+      }
+      if (state.contains("url") && state["url"].is_string()) {
+        payload["url"] = state["url"].get<std::string>();
+      }
+      if (state.contains("difficulty") && state["difficulty"].is_string()) {
+        payload["difficulty"] = state["difficulty"].get<std::string>();
+      }
+      if (state.contains("profiles") && state["profiles"].is_array()) {
+        payload["profiles"] = state["profiles"];
+      }
+    } else {
+      core->terracottaPort.clear();
+      core->terracottaPid = -1;
+      payload["port"] = 0;
+    }
+  }
+  return payload;
+}
+
+std::string normalize_terracotta_room_code(const std::string& raw, bool& valid) {
+  valid = false;
+  static const char* kChars = "0123456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+  std::string compact;
+  compact.reserve(raw.size());
+  for (const unsigned char ch : raw) {
+    if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '\f' || ch == '\v') {
+      continue;
+    }
+    compact.push_back(static_cast<char>(std::toupper(ch)));
+  }
+  auto parse_body = [&](size_t start, std::string& canonical) -> bool {
+    if (start + 19 > compact.size()) {
+      return false;
+    }
+    std::string body;
+    body.reserve(19);
+    int remainder = 0;
+    for (size_t i = 0; i < 19; ++i) {
+      if (i == 4 || i == 9 || i == 14) {
+        if (compact[start + i] != '-') {
+          return false;
+        }
+        body.push_back('-');
+        continue;
+      }
+      char ch = compact[start + i];
+      if (ch == 'I') ch = '1';
+      if (ch == 'O') ch = '0';
+      const char* found = std::strchr(kChars, ch);
+      if (found == nullptr || ch == '\0') {
+        return false;
+      }
+      const int digit = static_cast<int>(found - kChars);
+      remainder = (remainder * 34 + digit) % 7;
+      body.push_back(kChars[digit]);
+    }
+    if (remainder != 0) {
+      return false;
+    }
+    canonical = "U/" + body;
+    return true;
+  };
+  for (size_t pos = 0; pos + 21 <= compact.size(); ++pos) {
+    if (compact[pos] == 'U' && compact[pos + 1] == '/') {
+      std::string canonical;
+      if (parse_body(pos + 2, canonical)) {
+        valid = true;
+        return canonical;
+      }
+    }
+  }
+  if (compact.size() == 19) {
+    std::string canonical;
+    if (parse_body(0, canonical)) {
+      valid = true;
+      return canonical;
+    }
+  }
+  return compact;
+}
+
+void terracotta_reset_waiting(AclCore* core) {
+  if (core->terracottaPort.empty()) {
+    return;
+  }
+  nlohmann::json ignored;
+  std::string message;
+  terracotta_http(core, "/state/ide", "GET", ignored, message);
 }
 
 AclResult acl_terracotta_status(AclCore* core, const char* request_json) {
-  (void)core;
-  (void)request_json;
-  return failure(kNotImplemented, "NOT_OPEN_SOURCE", "联机服务未开源");
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error) || !reject_unknown_keys(request, {}, error)) {
+    return error;
+  }
+  return success(terracotta_status_payload(core));
 }
 
 AclResult acl_terracotta_install(AclCore* core, const char* request_json) {
-  (void)core;
-  (void)request_json;
-  return failure(kNotImplemented, "NOT_OPEN_SOURCE", "联机服务未开源");
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error) || !reject_unknown_keys(request, {}, error)) {
+    return error;
+  }
+  if (!begin_global_download_task()) {
+    return failure(kInstallBusy, "INSTALL_BUSY", "当前已有下载任务进行中，请等待完成或取消后再试");
+  }
+  GlobalDownloadTaskGuard global_download_guard;
+  nlohmann::json payload;
+  std::string message;
+  if (!install_terracotta_runtime(core, payload, message)) {
+    if (message == "CANCELLED" || g_terracotta_install_cancel.load(std::memory_order_relaxed)) {
+      return failure(kTerracottaInstallFailed, "TERRACOTTA_INSTALL_CANCELLED", "CANCELLED");
+    }
+    return failure(kTerracottaInstallFailed, "TERRACOTTA_INSTALL_FAILED", message);
+  }
+  return success(terracotta_status_payload(core));
 }
 
 AclResult acl_terracotta_cancel(AclCore* core, const char* request_json) {
-  (void)core;
-  (void)request_json;
-  return failure(kNotImplemented, "NOT_OPEN_SOURCE", "联机服务未开源");
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error) || !reject_unknown_keys(request, {}, error)) {
+    return error;
+  }
+  g_terracotta_install_cancel.store(true, std::memory_order_relaxed);
+  return success({{"cancelled", true}});
 }
 
 AclResult acl_terracotta_start(AclCore* core, const char* request_json) {
-  (void)core;
-  (void)request_json;
-  return failure(kNotImplemented, "NOT_OPEN_SOURCE", "联机服务未开源");
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error) || !reject_unknown_keys(request, {"player", "room"}, error)) {
+    return error;
+  }
+  const std::string player = trim_ascii(request.value("player", ""));
+  std::string room = trim_ascii(request.value("room", ""));
+  if (player.empty() || player.size() > 32 || has_control_characters(player) || room.size() > 64) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "player or room is invalid");
+  }
+  std::string message;
+  if (!ensure_terracotta_process(core, message)) {
+    return failure(kTerracottaStartFailed, "TERRACOTTA_START_FAILED", message);
+  }
+  terracotta_reset_waiting(core);
+  nlohmann::json response;
+  std::string path = "/state/scanning?player=" + url_encode(player);
+  if (!room.empty()) {
+    path += "&room=" + url_encode(room);
+  }
+  path += terracotta_public_nodes_query();
+  if (!terracotta_http(core, path, "GET", response, message)) {
+    return failure(kTerracottaRequestFailed, "TERRACOTTA_REQUEST_FAILED", message);
+  }
+  core->terracottaProfile = player;
+  core->terracottaRoom = room;
+  emit_event(core, "terracotta.scanning", {{"player", player}, {"room", room}});
+  return success(terracotta_status_payload(core));
 }
 
 AclResult acl_terracotta_join(AclCore* core, const char* request_json) {
-  (void)core;
-  (void)request_json;
-  return failure(kNotImplemented, "NOT_OPEN_SOURCE", "联机服务未开源");
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error) || !reject_unknown_keys(request, {"player", "room"}, error)) {
+    return error;
+  }
+  const std::string player = trim_ascii(request.value("player", ""));
+  const std::string room_input = trim_ascii(request.value("room", ""));
+  if (player.empty() || player.size() > 32 || has_control_characters(player) || room_input.empty() ||
+      room_input.size() > 64 || has_control_characters(room_input)) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "player or room is invalid");
+  }
+  bool room_valid = false;
+  const std::string room = normalize_terracotta_room_code(room_input, room_valid);
+  if (!room_valid) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "房间 ID 格式不正确，应为 U/XXXX-XXXX-XXXX-XXXX");
+  }
+  std::string message;
+  if (!ensure_terracotta_process(core, message)) {
+    return failure(kTerracottaStartFailed, "TERRACOTTA_START_FAILED", message);
+  }
+  terracotta_reset_waiting(core);
+  nlohmann::json response;
+  const std::string path = "/state/guesting?room=" + url_encode(room) + "&player=" + url_encode(player) +
+                           terracotta_public_nodes_query();
+  int status = 0;
+  if (!terracotta_http(core, path, "GET", response, message, &status)) {
+    if (status == 400) {
+      // Terracotta also answers 400 when the service was left in a previous
+      // state (for example exception). Reset to waiting and retry once so a
+      // stale state from an earlier failed attempt never blocks joining.
+      terracotta_reset_waiting(core);
+      std::this_thread::sleep_for(std::chrono::milliseconds(120));
+      message.clear();
+      status = 0;
+      if (!terracotta_http(core, path, "GET", response, message, &status)) {
+        if (status == 400) {
+          return failure(kTerracottaRequestFailed, "TERRACOTTA_REQUEST_FAILED",
+                         "房间 ID 无效或陶瓦联机组件当前无法加入（HTTP 400）");
+        }
+        return failure(kTerracottaRequestFailed, "TERRACOTTA_REQUEST_FAILED", message);
+      }
+    } else {
+      return failure(kTerracottaRequestFailed, "TERRACOTTA_REQUEST_FAILED", message);
+    }
+  }
+  core->terracottaProfile = player;
+  core->terracottaRoom = room;
+  emit_event(core, "terracotta.guesting", {{"player", player}, {"room", room}});
+  return success(terracotta_status_payload(core));
 }
 
 AclResult acl_terracotta_reset(AclCore* core, const char* request_json) {
-  (void)core;
-  (void)request_json;
-  return failure(kNotImplemented, "NOT_OPEN_SOURCE", "联机服务未开源");
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error) || !reject_unknown_keys(request, {}, error)) {
+    return error;
+  }
+  if (!core->terracottaPort.empty()) {
+    nlohmann::json response;
+    std::string message;
+    terracotta_http(core, "/state/ide", "GET", response, message);
+  }
+  core->terracottaRoom.clear();
+  return success(terracotta_status_payload(core));
 }
 
 AclResult acl_terracotta_stop(AclCore* core, const char* request_json) {
-  (void)core;
-  (void)request_json;
-  return failure(kNotImplemented, "NOT_OPEN_SOURCE", "联机服务未开源");
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error) || !reject_unknown_keys(request, {}, error)) {
+    return error;
+  }
+  if (!core->terracottaPort.empty()) {
+    nlohmann::json response;
+    std::string message;
+    terracotta_http(core, "/panic?peaceful=true", "GET", response, message);
+    for (int attempt = 0; attempt < 25; ++attempt) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      nlohmann::json probe;
+      std::string probe_message;
+      if (!terracotta_http(core, "/meta", "GET", probe, probe_message)) {
+        break;
+      }
+    }
+    core->terracottaPort.clear();
+    core->terracottaPid = -1;
+    core->terracottaRoom.clear();
+    std::error_code port_ec;
+    fs::remove(terracotta_port_file(core), port_ec);
+    emit_event(core, "terracotta.stopped", {});
+  }
+  return success(terracotta_status_payload(core));
+}
+
+
+constexpr const char* kBedrockTunnelHostIp = "10.144.145.1";
+constexpr int kBedrockTunnelRemotePort = 19132;
+constexpr const char* kBedrockTunnelRuntimeVersion = "2.5.0-terracotta.2";
+
+std::string normalize_bedrock_tunnel_code(const std::string& raw, bool& valid) {
+  valid = false;
+  std::string compact;
+  compact.reserve(raw.size());
+  for (const unsigned char ch : raw) {
+    if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '\f' || ch == '\v') {
+      continue;
+    }
+    compact.push_back(static_cast<char>(std::toupper(ch)));
+  }
+  if (compact.size() != 21 || compact.rfind("B/", 0) != 0) {
+    return {};
+  }
+  static const char* kChars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  std::string body;
+  body.reserve(16);
+  for (size_t i = 2; i < compact.size(); ++i) {
+    if (i == 6 || i == 11 || i == 16) {
+      if (compact[i] != '-') {
+        return {};
+      }
+      continue;
+    }
+    const char ch = compact[i];
+    if (ch == '\0' || std::strchr(kChars, ch) == nullptr) {
+      return {};
+    }
+    body.push_back(ch);
+  }
+  if (body.size() != 16) {
+    return {};
+  }
+  valid = true;
+  return "B/" + body.substr(0, 4) + "-" + body.substr(4, 4) + "-" + body.substr(8, 4) + "-" + body.substr(12, 4);
+}
+
+fs::path bedrock_tunnel_binary_path(const AclCore* core) {
+#ifdef _WIN32
+  return acl_dir(core) / "bin" / "easytier-core.exe";
+#else
+  return acl_dir(core) / "bin" / "easytier-core";
+#endif
+}
+
+bool is_udp_port_free(int port) {
+  if (port < 1 || port > 65535) {
+    return false;
+  }
+  ensure_network_ready();
+  const SocketHandle handle = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+  if (handle == kInvalidSocket) {
+    return false;
+  }
+  sockaddr_in address{};
+  address.sin_family = AF_INET;
+  address.sin_addr.s_addr = htonl(INADDR_ANY);
+  address.sin_port = htons(static_cast<std::uint16_t>(port));
+  const int bound = bind(handle, reinterpret_cast<sockaddr*>(&address), sizeof(address));
+  close_socket_handle(handle);
+  return bound == 0;
+}
+
+bool valid_bedrock_public_node(const std::string& node) {
+  if (node.empty() || node.size() > 256) {
+    return false;
+  }
+  for (const unsigned char ch : node) {
+    if (ch <= 0x20 || ch == 0x7f) {
+      return false;
+    }
+  }
+  const std::string lower = lowercase_ascii(node);
+  const std::size_t scheme_end = lower.find("://");
+  if (scheme_end == std::string::npos || scheme_end + 3 >= lower.size()) {
+    return false;
+  }
+  const std::string scheme = lower.substr(0, scheme_end);
+  if (scheme != "tcp" && scheme != "udp" && scheme != "ws" && scheme != "wss") {
+    return false;
+  }
+  return lower[scheme_end + 3] != '/';
+}
+
+std::vector<std::string> parse_bedrock_public_nodes_json(const nlohmann::json& parsed) {
+  std::vector<std::string> nodes;
+  const nlohmann::json* entries = nullptr;
+  if (parsed.is_array()) {
+    entries = &parsed;
+  } else if (parsed.is_object() && parsed.contains("nodes") && parsed["nodes"].is_array()) {
+    entries = &parsed["nodes"];
+  }
+  if (entries == nullptr) {
+    return nodes;
+  }
+  for (const auto& entry : *entries) {
+    if (!entry.is_string()) {
+      continue;
+    }
+    const std::string node = trim_ascii(entry.get<std::string>());
+    if (!valid_bedrock_public_node(node)) {
+      continue;
+    }
+    if (std::find(nodes.begin(), nodes.end(), node) == nodes.end()) {
+      nodes.push_back(node);
+    }
+    if (nodes.size() >= 12) {
+      break;
+    }
+  }
+  return nodes;
+}
+
+std::vector<std::string> cached_bedrock_public_nodes() {
+  constexpr const char* kBedrockTunnelNodesUrl = "https://aclmc.com/easytier-nodes.json";
+  constexpr int kBedrockTunnelNodesTtlSeconds = 600;
+  static std::mutex nodes_mutex;
+  static std::vector<std::string> nodes_cache;
+  static bool nodes_attempted = false;
+  static auto nodes_last_attempt = std::chrono::steady_clock::now();
+  std::lock_guard<std::mutex> lock(nodes_mutex);
+  const auto now = std::chrono::steady_clock::now();
+  const long long age = nodes_attempted
+                            ? std::chrono::duration_cast<std::chrono::seconds>(now - nodes_last_attempt).count()
+                            : kBedrockTunnelNodesTtlSeconds + 1;
+  if (age < 0 || age >= kBedrockTunnelNodesTtlSeconds) {
+    nodes_attempted = true;
+    nodes_last_attempt = now;
+    HttpResponse response;
+    std::string error_message;
+    if (http_send("GET", kBedrockTunnelNodesUrl, "", {"Accept: application/json"}, response, error_message, 2, 3) &&
+        response.status >= 200 && response.status < 300) {
+      const nlohmann::json parsed = nlohmann::json::parse(response.body, nullptr, false);
+      if (!parsed.is_discarded()) {
+        std::vector<std::string> fetched = parse_bedrock_public_nodes_json(parsed);
+        if (!fetched.empty()) {
+          nodes_cache = std::move(fetched);
+        }
+      }
+    }
+  }
+  return nodes_cache;
+}
+
+std::vector<std::string> bedrock_tunnel_public_nodes() {
+  if (const char* override_nodes = std::getenv("ACL_EASYTIER_PUBLIC_NODES")) {
+    std::string raw = override_nodes;
+    std::vector<std::string> custom;
+    std::stringstream stream(raw);
+    std::string item;
+    while (std::getline(stream, item, ',')) {
+      item = trim_ascii(item);
+      if (valid_bedrock_public_node(item) && std::find(custom.begin(), custom.end(), item) == custom.end()) {
+        custom.push_back(item);
+      }
+    }
+    if (!custom.empty()) {
+      return custom;
+    }
+  }
+  std::vector<std::string> nodes = cached_bedrock_public_nodes();
+  const std::vector<std::string> fallback = {
+      "tcp://et.basd1.de:11010",
+      "tcp://225284.xyz:11010",
+      "tcp://38.147.105.194:11010",
+  };
+  for (const auto& node : fallback) {
+    if (std::find(nodes.begin(), nodes.end(), node) == nodes.end()) {
+      nodes.push_back(node);
+    }
+  }
+  for (const auto& node : terracotta_public_nodes(true)) {
+    if (valid_bedrock_public_node(node) && std::find(nodes.begin(), nodes.end(), node) == nodes.end()) {
+      nodes.push_back(node);
+    }
+  }
+  return nodes;
+}
+
+nlohmann::json bedrock_tunnel_status_payload(const AclCore* core) {
+  const bool running = core->bedrockTunnelPid > 0 && process_alive(core->bedrockTunnelPid) && !core->bedrockTunnelRoom.empty();
+  nlohmann::json payload = {
+      {"running", running},
+      {"role", running ? core->bedrockTunnelRole : ""},
+      {"roomCode", running ? core->bedrockTunnelRoom : ""},
+      {"hostVirtualIp", kBedrockTunnelHostIp},
+      {"remotePort", kBedrockTunnelRemotePort},
+      {"localPort", running ? core->bedrockTunnelLocalPort : 0},
+      {"transport", "easytier"},
+      {"runtimeVersion", kBedrockTunnelRuntimeVersion},
+      {"license", "Apache-2.0"},
+      {"source", "https://github.com/EasyTier/EasyTier"},
+      {"portMappingHint", "房主需放行 UDP 19132；若双方网络受限，请在路由器将 UDP 19132 端口转发到房主电脑"},
+  };
+  return payload;
+}
+
+void stop_bedrock_tunnel_internal(AclCore* core) {
+  if (core->bedrockTunnelPid > 0) {
+    stop_process_tree(core->bedrockTunnelPid);
+  }
+  if (!core->bedrockTunnelWorkDir.empty()) {
+    std::error_code remove_ec;
+    fs::remove_all(path_from_utf8(core->bedrockTunnelWorkDir), remove_ec);
+  }
+  core->bedrockTunnelPid = -1;
+  core->bedrockTunnelRoom.clear();
+  core->bedrockTunnelRole.clear();
+  core->bedrockTunnelWorkDir.clear();
+  core->bedrockTunnelLocalPort = 0;
+}
+
+AclResult acl_bedrock_tunnel_start(AclCore* core, const char* request_json) {
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error) || !reject_unknown_keys(request, {"role", "roomCode"}, error)) {
+    return error;
+  }
+  if (!request.contains("role") || !request["role"].is_string() || !request.contains("roomCode") ||
+      !request["roomCode"].is_string()) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "role and roomCode are required");
+  }
+  const std::string role = lowercase_ascii(request["role"].get<std::string>());
+  if (role != "host" && role != "guest") {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "role must be host or guest");
+  }
+  bool valid_code = false;
+  const std::string room_code = normalize_bedrock_tunnel_code(request["roomCode"].get<std::string>(), valid_code);
+  if (!valid_code) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "基岩版房间 ID 格式不正确，应为 B/XXXX-XXXX-XXXX-XXXX");
+  }
+  const fs::path binary = bedrock_tunnel_binary_path(core);
+  std::error_code ec;
+  if (!fs::is_regular_file(binary, ec)) {
+    return failure(kInternalError, "BEDROCK_TUNNEL_MISSING", "缺少基岩版联机隧道组件，请重新安装或更新启动器");
+  }
+  stop_bedrock_tunnel_internal(core);
+
+  int local_port = kBedrockTunnelRemotePort;
+  if (role == "guest") {
+    local_port = 0;
+    for (int port = 19133; port <= 19300; ++port) {
+      if (is_udp_port_free(port)) {
+        local_port = port;
+        break;
+      }
+    }
+    if (local_port == 0) {
+      return failure(kInvalidArgument, "BEDROCK_TUNNEL_NO_PORT", "没有可用的本地转发端口，请关闭占用 UDP 19133-19300 的程序后重试");
+    }
+  }
+
+  static std::atomic<std::uint64_t> tunnel_serial{0};
+  const std::uint64_t serial = tunnel_serial.fetch_add(1, std::memory_order_relaxed);
+  const std::uint64_t ticks = static_cast<std::uint64_t>(
+      std::chrono::high_resolution_clock::now().time_since_epoch().count());
+  const fs::path work_dir = acl_dir(core) / "runtimes" / "easytier" / "instances" /
+                            ("b-" + std::to_string(ticks) + "-" + std::to_string(serial));
+  fs::create_directories(work_dir, ec);
+  if (ec) {
+    return failure(kInternalError, "BEDROCK_TUNNEL_FAILED", "无法创建基岩版联机隧道运行目录");
+  }
+
+  const std::string body = room_code.substr(2, 4) + room_code.substr(7, 4) + room_code.substr(12, 4) + room_code.substr(17, 4);
+  const std::string network_name = "acl-bedrock-" + lowercase_ascii(body.substr(0, 8));
+  const std::string network_secret = body.substr(8, 8);
+  std::vector<std::string> arguments = {
+      "--no-tun",
+      "--compression=zstd",
+      "--multi-thread",
+      "--latency-first",
+      "--enable-kcp-proxy",
+      "--network-name",
+      network_name,
+      "--network-secret",
+      network_secret,
+  };
+  for (const auto& node : bedrock_tunnel_public_nodes()) {
+    arguments.push_back("-p");
+    arguments.push_back(node);
+  }
+  arguments.push_back("-l");
+  arguments.push_back("tcp://0.0.0.0:0");
+  arguments.push_back("-l");
+  arguments.push_back("udp://0.0.0.0:0");
+  arguments.push_back("--p2p-only");
+  if (role == "host") {
+    arguments.push_back("--hostname");
+    arguments.push_back("acl-bedrock-host");
+    arguments.push_back("--ipv4");
+    arguments.push_back(kBedrockTunnelHostIp);
+    arguments.push_back("--tcp-whitelist=19132");
+    arguments.push_back("--udp-whitelist=19132");
+  } else {
+    arguments.push_back("-d");
+    arguments.push_back("--hostname");
+    arguments.push_back("acl-bedrock-guest-" + std::to_string(serial));
+    arguments.push_back("--tcp-whitelist=0");
+    arguments.push_back("--udp-whitelist=0");
+    arguments.push_back("--port-forward=udp://127.0.0.1:" + std::to_string(local_port) + "/" + kBedrockTunnelHostIp + ":19132");
+  }
+  const int rpc_port = find_free_server_port(24000 + static_cast<int>(serial % 8000));
+  if (rpc_port == 0) {
+    std::error_code remove_ec;
+    fs::remove_all(work_dir, remove_ec);
+    return failure(kInternalError, "BEDROCK_TUNNEL_FAILED", "无法分配联机隧道控制端口");
+  }
+  arguments.push_back("-r");
+  arguments.push_back("127.0.0.1:" + std::to_string(rpc_port));
+
+  std::string spawn_error;
+  const long long pid = spawn_detached(path_utf8(binary), arguments, path_utf8(work_dir), spawn_error);
+  if (pid <= 0) {
+    std::error_code remove_ec;
+    fs::remove_all(work_dir, remove_ec);
+    return failure(kInternalError, "BEDROCK_TUNNEL_FAILED",
+                   "基岩版联机隧道启动失败。请检查防火墙是否允许 ACL 联网，必要时在路由器将 UDP 19132 端口转发到房主电脑");
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(800));
+  if (!process_alive(pid)) {
+    std::error_code remove_ec;
+    fs::remove_all(work_dir, remove_ec);
+    return failure(kInternalError, "BEDROCK_TUNNEL_FAILED",
+                   "基岩版联机隧道启动失败。请确认 UDP 19132 未被占用或冲突，并检查防火墙与路由器端口转发设置");
+  }
+  core->bedrockTunnelPid = pid;
+  core->bedrockTunnelRoom = room_code;
+  core->bedrockTunnelRole = role;
+  core->bedrockTunnelWorkDir = path_utf8(work_dir);
+  core->bedrockTunnelLocalPort = local_port;
+  emit_event(core, "bedrock_tunnel.started", bedrock_tunnel_status_payload(core));
+  return success(bedrock_tunnel_status_payload(core));
+}
+
+AclResult acl_bedrock_tunnel_stop(AclCore* core, const char* request_json) {
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error) || !reject_unknown_keys(request, {}, error)) {
+    return error;
+  }
+  const bool was_running = core->bedrockTunnelPid > 0;
+  stop_bedrock_tunnel_internal(core);
+  if (was_running) {
+    emit_event(core, "bedrock_tunnel.stopped", bedrock_tunnel_status_payload(core));
+  }
+  return success(bedrock_tunnel_status_payload(core));
+}
+
+AclResult acl_bedrock_tunnel_status(AclCore* core, const char* request_json) {
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error) || !reject_unknown_keys(request, {}, error)) {
+    return error;
+  }
+  if (core->bedrockTunnelPid > 0 && !process_alive(core->bedrockTunnelPid)) {
+    stop_bedrock_tunnel_internal(core);
+  }
+  return success(bedrock_tunnel_status_payload(core));
+}
+
+static const char* const kServerCoreListJson = R"JSON([
+  {"id":"vanilla","name":"原版 Vanilla","group":"原版与插件服","description":"Mojang 官方服务端，最接近原版的生存体验","mods":false,"plugins":false,"loader":false},
+  {"id":"paper","name":"Paper","group":"原版与插件服","description":"高兼容插件服务端，性能优化完善","mods":false,"plugins":true,"loader":false},
+  {"id":"purpur","name":"Purpur","group":"原版与插件服","description":"基于 Paper，提供大量可选玩法特性","mods":false,"plugins":true,"loader":false},
+  {"id":"folia","name":"Folia","group":"原版与插件服","description":"Paper 官方多线程分支，适合大量玩家分散区域场景","mods":false,"plugins":true,"loader":false},
+  {"id":"fabric","name":"Fabric","group":"模组服（加载器）","description":"轻量模组加载器，启动快、更新快","mods":true,"plugins":false,"loader":true},
+  {"id":"forge","name":"Forge","group":"模组服（加载器）","description":"经典模组加载器，模组生态最大","mods":true,"plugins":false,"loader":true},
+  {"id":"neoforge","name":"NeoForge","group":"模组服（加载器）","description":"Forge 社区继任者，适合新版模组服","mods":true,"plugins":false,"loader":true},
+  {"id":"velocity","name":"Velocity","group":"群组代理","description":"PaperMC 现代群组代理，连接多个子服","mods":false,"plugins":true,"loader":false},
+  {"id":"waterfall","name":"Waterfall","group":"群组代理","description":"基于 BungeeCord 的经典群组代理","mods":false,"plugins":true,"loader":false}
+])JSON";
+
+bool server_core_known(const std::string& core) {
+  static const std::set<std::string> cores = {"vanilla", "paper", "purpur", "folia", "fabric", "forge", "neoforge", "velocity", "waterfall"};
+  return cores.count(core) > 0;
+}
+
+bool server_core_is_loader(const std::string& core) {
+  return core == "fabric" || core == "forge" || core == "neoforge";
+}
+
+std::string server_safe_id_part(const std::string& value) {
+  std::string out;
+  out.reserve(value.size());
+  for (const unsigned char ch : value) {
+    if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '.' || ch == '_' || ch == '-') {
+      out.push_back(static_cast<char>(ch));
+    } else {
+      out.push_back('_');
+    }
+  }
+  return out;
+}
+
+int server_java_major_for_minecraft(const std::string& mc) {
+  int major = 0;
+  int minor = 0;
+  int patch = 0;
+  if (std::sscanf(mc.c_str(), "%d.%d.%d", &major, &minor, &patch) < 2) {
+    return 21;
+  }
+  if (major >= 26) return 25;
+  if (major == 1) {
+    if (minor >= 21) return 21;
+    if (minor == 20) return patch >= 5 ? 21 : 17;
+    if (minor >= 17) return 17;
+    return 8;
+  }
+  return 21;
+}
+
+bool server_fetch_json(AclCore* core, const std::string& url, bool refresh, nlohmann::json& out, std::string& error_message) {
+  if (!valid_url(url)) {
+    error_message = "服务端元数据地址无效";
+    return false;
+  }
+  const fs::path cache_dir = acl_dir(core) / "cache" / "server";
+  std::error_code ec;
+  fs::create_directories(cache_dir, ec);
+  const fs::path cache_path = cache_dir / (safe_cache_token(url) + ".json");
+  if (!refresh && fs::is_regular_file(cache_path, ec)) {
+    std::ifstream cached_input(cache_path, std::ios::binary);
+    nlohmann::json cached = nlohmann::json::parse(cached_input, nullptr, false);
+    if (!cached.is_discarded()) {
+      out = std::move(cached);
+      return true;
+    }
+  }
+  HttpResponse response;
+  std::string request_error;
+  const std::vector<std::string> headers = {"Accept: application/json", "User-Agent: AllCraftLauncher/0.1.0"};
+  if (!http_send("GET", url, "", headers, response, request_error, 12, 45) || response.status < 200 || response.status >= 300) {
+    error_message = "服务端元数据获取失败" + (request_error.empty() ? std::string() : "：" + request_error);
+    return false;
+  }
+  nlohmann::json parsed = nlohmann::json::parse(response.body, nullptr, false);
+  if (parsed.is_discarded()) {
+    error_message = "服务端元数据格式无效";
+    return false;
+  }
+  const fs::path temp = path_utf8(cache_path) + ".tmp";
+  {
+    std::ofstream output(temp, std::ios::binary | std::ios::trunc);
+    output << parsed.dump();
+  }
+  fs::remove(cache_path, ec);
+  ec.clear();
+  fs::rename(temp, cache_path, ec);
+  if (ec) {
+    fs::remove(temp, ec);
+  }
+  out = std::move(parsed);
+  return true;
+}
+
+std::uint64_t server_remote_content_length(const std::string& url) {
+  if (!valid_url(url)) return 0;
+  static std::atomic<std::uint64_t> head_counter{0};
+  const std::uint64_t serial = head_counter.fetch_add(1, std::memory_order_relaxed);
+  const fs::path work_dir = fs::temp_directory_path() / ("acl-head-" + std::to_string(serial));
+  std::error_code ec;
+  fs::create_directories(work_dir, ec);
+  const fs::path headers_path = work_dir / "headers.txt";
+#ifdef _WIN32
+  const std::string command = "curl -sSIL --connect-timeout 10 --max-time 25 -D " + shell_quote_double(path_utf8(headers_path)) +
+                              " -o NUL " + shell_quote_double(url);
+#else
+  const std::string command = "curl -sSIL --connect-timeout 10 --max-time 25 -D " + shell_quote_single(path_utf8(headers_path)) +
+                              " -o /dev/null " + shell_quote_single(url);
+#endif
+  run_shell_command(command.c_str());
+  std::uint64_t size = 0;
+  std::ifstream input(headers_path, std::ios::binary);
+  std::string line;
+  while (std::getline(input, line)) {
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    const std::string lower = lowercase_ascii(line);
+    if (lower.rfind("content-length:", 0) == 0) {
+      const std::string value = trim_ascii(line.substr(15));
+      char* end = nullptr;
+      const unsigned long long parsed = std::strtoull(value.c_str(), &end, 10);
+      if (end != value.c_str() && parsed > 0) size = static_cast<std::uint64_t>(parsed);
+    }
+  }
+  fs::remove_all(work_dir, ec);
+  return size;
+}
+
+std::uint64_t server_remote_content_length_cached(AclCore* core, const std::string& url, bool refresh) {
+  if (!valid_url(url)) return 0;
+  const fs::path cache_dir = acl_dir(core) / "cache" / "server";
+  std::error_code ec;
+  fs::create_directories(cache_dir, ec);
+  const fs::path cache_path = cache_dir / ("size-" + safe_cache_token(url) + ".txt");
+  constexpr long long kTtlSeconds = 30LL * 24 * 3600;
+  const long long now = epoch_seconds_now();
+  if (!refresh && fs::is_regular_file(cache_path, ec)) {
+    std::ifstream cached_input(cache_path, std::ios::binary);
+    std::string cached_url;
+    long long cached_at = 0;
+    std::uint64_t cached_size = 0;
+    if (cached_input && (cached_input >> cached_size) && (cached_input >> cached_at) && std::getline(cached_input, cached_url)) {
+      if (!cached_url.empty() && cached_url[0] == ' ') cached_url.erase(0, 1);
+      if (cached_url == url && cached_size > 0 && now - cached_at >= 0 && now - cached_at < kTtlSeconds) {
+        return cached_size;
+      }
+    }
+  }
+  const std::uint64_t size = server_remote_content_length(url);
+  if (size > 0) {
+    const fs::path temp = path_utf8(cache_path) + ".tmp";
+    {
+      std::ofstream output(temp, std::ios::binary | std::ios::trunc);
+      output << size << "\n" << now << "\n" << url << "\n";
+    }
+    fs::remove(cache_path, ec);
+    ec.clear();
+    fs::rename(temp, cache_path, ec);
+    if (ec) {
+      fs::remove(temp, ec);
+    }
+  }
+  return size;
+}
+
+std::uint64_t server_vanilla_download_size(AclCore* core, const std::string& mc_version, bool refresh) {
+  nlohmann::json manifest;
+  std::string error_message;
+  if (!server_fetch_json(core, "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json", refresh, manifest, error_message)) {
+    return 0;
+  }
+  std::string metadata_url;
+  if (manifest.contains("versions") && manifest["versions"].is_array()) {
+    for (const auto& item : manifest["versions"]) {
+      if (item.is_object() && item.value("id", "") == mc_version) {
+        metadata_url = item.value("url", "");
+        break;
+      }
+    }
+  }
+  if (metadata_url.empty()) return 0;
+  nlohmann::json metadata;
+  if (!server_fetch_json(core, metadata_url, refresh, metadata, error_message)) return 0;
+  if (!metadata.contains("downloads") || !metadata["downloads"].is_object() || !metadata["downloads"].contains("server")) return 0;
+  const auto& server = metadata["downloads"]["server"];
+  if (!server.is_object()) return 0;
+  return server.value("size", 0ULL);
+}
+
+std::string server_instance_id(const std::string& core, const std::string& mc_version, const std::string& version) {
+  std::string id = core + "-" + server_safe_id_part(mc_version);
+  if (server_core_is_loader(core) && !version.empty()) {
+    id += "-" + server_safe_id_part(version);
+  }
+  if (id.size() > 120) id.resize(120);
+  return id;
+}
+
+bool server_resolve_release(AclCore* core, const std::string& core_id, const std::string& mc_version, std::string version,
+                            bool refresh, nlohmann::json& info, std::string& error_message) {
+  info = nlohmann::json::object();
+  info["core"] = core_id;
+  info["coreName"] = server_core_display_name(core_id);
+  info["mcVersion"] = mc_version;
+  info["version"] = version;
+  info["kind"] = server_core_is_loader(core_id) ? core_id : "jar";
+  int java_major = server_java_major_for_minecraft(mc_version);
+  info["javaMajor"] = java_major;
+  info["fileName"] = "server.jar";
+  info["downloadUrl"] = "";
+  info["downloadSha1"] = "";
+  info["downloadSha256"] = "";
+  info["downloadSize"] = 0;
+  info["installerUrl"] = "";
+  info["installerSize"] = 0;
+  info["installerFileName"] = "";
+  info["launchArgsFile"] = "";
+
+  if (core_id == "vanilla") {
+    if (version.empty()) version = mc_version;
+    nlohmann::json manifest;
+    if (!server_fetch_json(core, "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json", refresh, manifest, error_message)) {
+      return false;
+    }
+    std::string metadata_url;
+    if (manifest.contains("versions") && manifest["versions"].is_array()) {
+      for (const auto& item : manifest["versions"]) {
+        if (item.is_object() && item.value("id", "") == version) {
+          metadata_url = item.value("url", "");
+          break;
+        }
+      }
+    }
+    if (metadata_url.empty()) {
+      error_message = "未找到该 Minecraft 原版版本";
+      return false;
+    }
+    nlohmann::json metadata;
+    if (!server_fetch_json(core, metadata_url, refresh, metadata, error_message)) {
+      return false;
+    }
+    if (!metadata.contains("downloads") || !metadata["downloads"].contains("server")) {
+      error_message = "该版本没有可用的原版服务端";
+      return false;
+    }
+    const auto& server = metadata["downloads"]["server"];
+    info["version"] = version;
+    info["downloadUrl"] = server.value("url", "");
+    info["downloadSha1"] = server.value("sha1", "");
+    info["downloadSize"] = server.value("size", 0ULL);
+    if (metadata.contains("javaVersion") && metadata["javaVersion"].is_object()) {
+      java_major = metadata["javaVersion"].value("majorVersion", java_major);
+    }
+    info["javaMajor"] = java_major;
+    info["fileName"] = "server-" + server_safe_id_part(version) + ".jar";
+    info["id"] = server_instance_id(core_id, mc_version, version);
+    return true;
+  }
+
+  if (core_id == "paper" || core_id == "folia" || core_id == "velocity" || core_id == "waterfall") {
+    if (version.empty()) version = mc_version;
+    const std::string base = "https://fill.papermc.io/v3/projects/" + core_id + "/versions/" + url_encode(version);
+    nlohmann::json version_json;
+    if (!server_fetch_json(core, base, refresh, version_json, error_message)) {
+      return false;
+    }
+    if (version_json.contains("version") && version_json["version"].is_object()) {
+      const auto& ver = version_json["version"];
+      if (ver.contains("java") && ver["java"].is_object() && ver["java"].contains("version") && ver["java"]["version"].is_object()) {
+        java_major = ver["java"]["version"].value("minimum", java_major);
+      }
+    }
+    nlohmann::json builds;
+    if (!server_fetch_json(core, base + "/builds", refresh, builds, error_message) || !builds.is_array() || builds.empty()) {
+      error_message = "该版本没有可用的 " + server_core_display_name(core_id) + " 构建";
+      return false;
+    }
+    nlohmann::json selected = builds.front();
+    if (!version.empty() && version.find_first_not_of("0123456789") == std::string::npos) {
+      for (const auto& build : builds) {
+        if (build.is_object() && std::to_string(build.value("id", 0)) == version) {
+          selected = build;
+          break;
+        }
+      }
+    }
+    if (!selected.contains("downloads") || !selected["downloads"].is_object() || selected["downloads"].empty()) {
+      error_message = "该构建缺少服务端下载地址";
+      return false;
+    }
+    nlohmann::json download;
+    if (selected["downloads"].contains("server:default")) {
+      download = selected["downloads"]["server:default"];
+    } else {
+      download = selected["downloads"].begin().value();
+    }
+    if (!download.is_object() || download.value("url", "").empty()) {
+      error_message = "该构建缺少服务端下载地址";
+      return false;
+    }
+    info["version"] = version;
+    info["downloadUrl"] = download.value("url", "");
+    info["downloadSize"] = download.value("size", 0ULL);
+    if (download.contains("checksums") && download["checksums"].is_object()) {
+      info["downloadSha256"] = download["checksums"].value("sha256", "");
+    }
+    info["fileName"] = download.value("name", "server.jar");
+    info["javaMajor"] = java_major;
+    info["id"] = server_instance_id(core_id, mc_version, version);
+    return true;
+  }
+
+  if (core_id == "purpur") {
+    if (version.empty()) version = mc_version;
+    nlohmann::json latest;
+    const std::string base = "https://api.purpurmc.org/v2/purpur/" + url_encode(version);
+    if (!server_fetch_json(core, base + "/latest", refresh, latest, error_message)) {
+      return false;
+    }
+    const std::string build = latest.contains("build") ? (latest["build"].is_string() ? latest["build"].get<std::string>() : std::to_string(latest.value("build", 0))) : "latest";
+    const std::string url = base + "/latest/download";
+    info["version"] = version;
+    info["downloadUrl"] = url;
+    info["downloadSize"] = server_remote_content_length_cached(core, url, refresh);
+    info["fileName"] = "purpur-" + server_safe_id_part(version) + "-" + server_safe_id_part(build) + ".jar";
+    info["javaMajor"] = server_java_major_for_minecraft(version);
+    info["id"] = server_instance_id(core_id, mc_version, version);
+    return true;
+  }
+
+  if (core_id == "fabric") {
+    if (version.empty()) {
+      nlohmann::json list;
+      if (!official_loader_versions(core, "fabric", mc_version, refresh, list, error_message)) {
+        return false;
+      }
+      for (const auto& item : list) {
+        if (item.value("stable", true)) {
+          version = item.value("version", "");
+          break;
+        }
+      }
+      if (version.empty() && !list.empty()) version = list.front().value("version", "");
+    }
+    if (version.empty()) {
+      error_message = "该 Minecraft 版本没有可用的 Fabric 加载器";
+      return false;
+    }
+    nlohmann::json installers;
+    if (!server_fetch_json(core, "https://meta.fabricmc.net/v2/versions/installer", refresh, installers, error_message) || !installers.is_array() || installers.empty()) {
+      error_message = "Fabric 安装器信息获取失败";
+      return false;
+    }
+    std::string installer_url = installers.front().value("url", "");
+    if (installer_url.empty()) {
+      error_message = "Fabric 安装器地址无效";
+      return false;
+    }
+    info["version"] = version;
+    info["installerUrl"] = installer_url;
+    info["installerSize"] = server_remote_content_length_cached(core, installer_url, refresh);
+    info["downloadSize"] = server_vanilla_download_size(core, mc_version, refresh);
+    info["installerOnly"] = false;
+    info["installerFileName"] = "fabric-installer.jar";
+    info["fileName"] = "fabric-server-launch.jar";
+    info["javaMajor"] = server_java_major_for_minecraft(mc_version);
+    info["id"] = server_instance_id(core_id, mc_version, version);
+    return true;
+  }
+
+  if (core_id == "forge" || core_id == "neoforge") {
+    if (version.empty()) {
+      nlohmann::json list;
+      if (!official_loader_versions(core, core_id, mc_version, refresh, list, error_message)) {
+        return false;
+      }
+      for (const auto& item : list) {
+        if (item.value("stable", true)) {
+          version = item.value("version", "");
+          break;
+        }
+      }
+      if (version.empty() && !list.empty()) version = list.front().value("version", "");
+    }
+    if (version.empty()) {
+      error_message = "该 Minecraft 版本没有可用的 " + server_core_display_name(core_id) + " 版本";
+      return false;
+    }
+    std::string installer_url;
+    std::string alternate_url;
+    std::string installer_name;
+    if (core_id == "forge") {
+      installer_name = "forge-" + mc_version + "-" + version + "-installer.jar";
+      installer_url = "https://maven.minecraftforge.net/net/minecraftforge/forge/" + mc_version + "-" + version + "/" + installer_name;
+      alternate_url = "https://bmclapi.bangbang93.com/maven/net/minecraftforge/forge/" + mc_version + "-" + version + "/" + installer_name;
+    } else {
+      installer_name = "neoforge-" + version + "-installer.jar";
+      installer_url = "https://maven.neoforged.net/releases/net/neoforged/neoforge/" + version + "/" + installer_name;
+      alternate_url = "https://bmclapi.bangbang93.com/maven/net/neoforged/neoforge/" + version + "/" + installer_name;
+    }
+    std::uint64_t size = server_remote_content_length_cached(core, installer_url, refresh);
+    if (size < 1024) {
+      const std::uint64_t alternate_size = server_remote_content_length_cached(core, alternate_url, refresh);
+      if (alternate_size >= 1024) size = alternate_size;
+    }
+    info["version"] = version;
+    info["installerUrl"] = installer_url;
+    info["installerAlternateUrl"] = alternate_url;
+    info["installerSize"] = size;
+    info["installerOnly"] = true;
+    info["downloadSize"] = server_vanilla_download_size(core, mc_version, refresh);
+    info["installerFileName"] = installer_name;
+    info["javaMajor"] = server_java_major_for_minecraft(mc_version);
+    info["id"] = server_instance_id(core_id, mc_version, version);
+    return true;
+  }
+  error_message = "不支持的服务端核心";
+  return false;
+}
+
+std::string server_find_launch_args_file(const fs::path& directory) {
+  std::error_code ec;
+  const fs::path libraries = directory / "libraries";
+  if (!fs::is_directory(libraries, ec)) return {};
+  const std::string wanted =
+#ifdef _WIN32
+      "win_args.txt";
+#else
+      "unix_args.txt";
+#endif
+  std::string fallback;
+  for (fs::recursive_directory_iterator it(libraries, fs::directory_options::skip_permission_denied, ec), end; it != end; it.increment(ec)) {
+    if (ec) break;
+    if (!it->is_regular_file(ec)) continue;
+    if (path_utf8(it->path().filename()) == wanted) {
+      std::error_code rel_ec;
+      const fs::path rel = fs::relative(it->path(), directory, rel_ec);
+      if (!rel_ec) {
+        fallback = rel.generic_string();
+        const std::string text = path_utf8(it->path());
+        if (text.find("forge") != std::string::npos || text.find("neoforged") != std::string::npos) {
+          return fallback;
+        }
+      }
+    }
+  }
+  return fallback;
 }
 
 AclResult acl_server_cores(AclCore* core, const char* request_json) {
-  (void)core;
-  (void)request_json;
-  return failure(kNotImplemented, "NOT_OPEN_SOURCE", "联机服务未开源");
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error) || !reject_unknown_keys(request, {}, error)) {
+    return error;
+  }
+  return success({{"cores", nlohmann::json::parse(kServerCoreListJson)}});
 }
 
 AclResult acl_server_versions(AclCore* core, const char* request_json) {
-  (void)core;
-  (void)request_json;
-  return failure(kNotImplemented, "NOT_OPEN_SOURCE", "联机服务未开源");
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error) || !reject_unknown_keys(request, {"core", "mcVersion", "refresh"}, error)) {
+    return error;
+  }
+  const std::string core_id = lowercase_ascii(trim_ascii(request.value("core", "")));
+  if (!server_core_known(core_id)) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "不支持的服务端核心");
+  }
+  const std::string mc_version = trim_ascii(request.value("mcVersion", ""));
+  const bool refresh = request.value("refresh", false);
+  nlohmann::json versions = nlohmann::json::array();
+  std::string message;
+  if (server_core_is_loader(core_id)) {
+    if (mc_version.empty() || !safe_relative_path(mc_version)) {
+      return failure(kInvalidArgument, "INVALID_ARGUMENT", "请先选择 Minecraft 版本");
+    }
+    nlohmann::json raw;
+    if (!official_loader_versions(core, core_id, mc_version, refresh, raw, message)) {
+      return failure(kNetworkError, "NETWORK_ERROR", message.empty() ? "加载器版本列表获取失败" : message);
+    }
+    for (const auto& item : raw) {
+      const std::string version = item.value("version", "");
+      if (version.empty()) continue;
+      versions.push_back({{"version", version}, {"label", core_id == "forge" ? mc_version + "-" + version : version}, {"stable", item.value("stable", true)}});
+    }
+  } else if (core_id == "vanilla") {
+    nlohmann::json manifest;
+    if (!server_fetch_json(core, "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json", refresh, manifest, message)) {
+      return failure(kNetworkError, "NETWORK_ERROR", message);
+    }
+    if (manifest.contains("versions") && manifest["versions"].is_array()) {
+      for (const auto& item : manifest["versions"]) {
+        if (!item.is_object()) continue;
+        const std::string version = item.value("id", "");
+        if (version.empty()) continue;
+        const bool stable = item.value("type", "") == "release";
+        if (!stable) continue;
+        versions.push_back({{"version", version}, {"label", version}, {"stable", true}});
+      }
+    }
+  } else if (core_id == "paper" || core_id == "folia" || core_id == "velocity" || core_id == "waterfall") {
+    nlohmann::json project;
+    if (!server_fetch_json(core, "https://fill.papermc.io/v3/projects/" + core_id, refresh, project, message)) {
+      return failure(kNetworkError, "NETWORK_ERROR", message);
+    }
+    std::vector<std::string> list;
+    if (project.contains("versions") && project["versions"].is_object()) {
+      for (auto it = project["versions"].begin(); it != project["versions"].end(); ++it) {
+        if (!it.value().is_array()) continue;
+        for (const auto& item : it.value()) {
+          if (item.is_string()) list.push_back(item.get<std::string>());
+        }
+      }
+    }
+    std::sort(list.begin(), list.end(), [](const std::string& a, const std::string& b) { return compare_loader_versions(a, b) > 0; });
+    list.erase(std::unique(list.begin(), list.end()), list.end());
+    for (const auto& version : list) {
+      const bool stable = version.find("-SNAPSHOT") == std::string::npos && version.find("-rc") == std::string::npos && version.find("-pre") == std::string::npos;
+      versions.push_back({{"version", version}, {"label", version}, {"stable", stable}});
+    }
+  } else if (core_id == "purpur") {
+    nlohmann::json project;
+    if (!server_fetch_json(core, "https://api.purpurmc.org/v2/purpur", refresh, project, message)) {
+      return failure(kNetworkError, "NETWORK_ERROR", message);
+    }
+    std::vector<std::string> list;
+    if (project.contains("versions") && project["versions"].is_array()) {
+      for (const auto& item : project["versions"]) {
+        if (item.is_string()) list.push_back(item.get<std::string>());
+      }
+    }
+    std::sort(list.begin(), list.end(), [](const std::string& a, const std::string& b) { return compare_loader_versions(a, b) > 0; });
+    for (const auto& version : list) {
+      versions.push_back({{"version", version}, {"label", version}, {"stable", true}});
+    }
+  }
+  return success({{"core", core_id}, {"mcVersion", mc_version}, {"loaderCore", server_core_is_loader(core_id)}, {"versions", versions}});
 }
 
 AclResult acl_server_inspect(AclCore* core, const char* request_json) {
-  (void)core;
-  (void)request_json;
-  return failure(kNotImplemented, "NOT_OPEN_SOURCE", "联机服务未开源");
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error) || !reject_unknown_keys(request, {"core", "mcVersion", "version", "refresh"}, error)) {
+    return error;
+  }
+  const std::string core_id = lowercase_ascii(trim_ascii(request.value("core", "")));
+  const std::string mc_version = trim_ascii(request.value("mcVersion", ""));
+  const std::string version = trim_ascii(request.value("version", ""));
+  if (!server_core_known(core_id) || mc_version.empty() || !safe_relative_path(mc_version) ||
+      (!version.empty() && !safe_relative_path(version))) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "服务端核心或版本参数无效");
+  }
+  nlohmann::json info;
+  std::string message;
+  if (!server_resolve_release(core, core_id, mc_version, version, request.value("refresh", false), info, message)) {
+    return failure(kNetworkError, "NETWORK_ERROR", message.empty() ? "服务端信息获取失败" : message);
+  }
+  const std::string id = info.value("id", server_instance_id(core_id, mc_version, version));
+  info["id"] = id;
+  const fs::path directory = server_directory(core, id);
+  std::error_code ec;
+  bool installed = false;
+  const std::string kind = info.value("kind", "jar");
+  if (kind == "jar") {
+    installed = fs::is_regular_file(directory / "server.jar", ec);
+  } else if (kind == "fabric") {
+    installed = fs::is_regular_file(directory / "fabric-server-launch.jar", ec);
+  } else {
+    nlohmann::json meta;
+    if (read_version_metadata(core, id, meta)) {
+      const std::string args = meta.value("aclServer", nlohmann::json::object()).value("launchArgsFile", "");
+      installed = !args.empty() && fs::is_regular_file(directory / args, ec);
+    }
+  }
+  bool eula = server_eula_accepted(directory);
+  return success({{"info", info}, {"id", id}, {"installed", installed}, {"eulaAccepted", eula}, {"directory", path_utf8(directory)}});
+}
+
+static bool server_download_installer(AclCore* core, const nlohmann::json& info, const fs::path& target, std::string& error_message) {
+  const std::string url = info.value("installerUrl", "");
+  const std::string alternate = info.value("installerAlternateUrl", "");
+  const std::uint64_t size = info.value("installerSize", 0ULL);
+  bool downloaded = false;
+  std::string last_error;
+  if (ensure_verified_file(url, target, "", 0, downloaded, last_error, effective_download_speed_limit(core))) {
+    return true;
+  }
+  if (!alternate.empty() && ensure_verified_file(alternate, target, "", 0, downloaded, last_error, effective_download_speed_limit(core))) {
+    return true;
+  }
+  error_message = last_error.empty() ? "安装器下载失败" : last_error;
+  (void)size;
+  return false;
 }
 
 AclResult acl_server_install(AclCore* core, const char* request_json) {
-  (void)core;
-  (void)request_json;
-  return failure(kNotImplemented, "NOT_OPEN_SOURCE", "联机服务未开源");
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error) || !reject_unknown_keys(request, {"core", "mcVersion", "version", "refresh"}, error)) {
+    return error;
+  }
+  const std::string core_id = lowercase_ascii(trim_ascii(request.value("core", "")));
+  const std::string mc_version = trim_ascii(request.value("mcVersion", ""));
+  const std::string requested_version = trim_ascii(request.value("version", ""));
+  if (!server_core_known(core_id) || mc_version.empty() || !safe_relative_path(mc_version) ||
+      (!requested_version.empty() && !safe_relative_path(requested_version))) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "服务端核心或版本参数无效");
+  }
+  if (!begin_global_download_task()) {
+    return failure(kInstallBusy, "INSTALL_BUSY", "当前已有下载任务进行中，请等待完成或取消后再试");
+  }
+  GlobalDownloadTaskGuard global_download_guard;
+  nlohmann::json info;
+  std::string message;
+  if (!server_resolve_release(core, core_id, mc_version, requested_version, request.value("refresh", false), info, message)) {
+    return failure(kNetworkError, "NETWORK_ERROR", message.empty() ? "服务端信息获取失败" : message);
+  }
+  const std::string id = info.value("id", server_instance_id(core_id, mc_version, requested_version));
+  info["id"] = id;
+  const std::string kind = info.value("kind", "jar");
+  const int java_major = info.value("javaMajor", server_java_major_for_minecraft(mc_version));
+  const fs::path directory = server_directory(core, id);
+  std::error_code ec;
+  fs::create_directories(directory / "logs", ec);
+  if (ec) {
+    return failure(kServerPrepareFailed, "SERVER_PREPARE_FAILED", "无法创建服务端目录");
+  }
+  const fs::path properties_path = directory / "server.properties";
+  if (!fs::exists(properties_path, ec)) {
+    std::string properties_error;
+    if (!write_server_properties(properties_path, default_server_properties(), properties_error)) {
+      return failure(kServerPrepareFailed, "SERVER_PREPARE_FAILED", properties_error);
+    }
+  }
+  ResolvedJavaRuntime runtime;
+  std::string runtime_error;
+  if (kind != "jar") {
+    AppConfig config;
+    if (!load_config(core, config, error)) {
+      return error;
+    }
+    nlohmann::json probe = {{"id", id}, {"type", "server"}, {"javaVersion", {{"majorVersion", java_major}}}};
+    int32_t java_code = kOk;
+    std::string java_key;
+    runtime = resolve_java_runtime_for_version(core, config, probe, id, true, java_code, java_key, runtime_error);
+    if (!runtime.ok) {
+      return failure(java_code != kOk ? java_code : kJavaNotFound, java_key.empty() ? "JAVA_NOT_FOUND" : java_key,
+                     runtime_error.empty() ? "未检测到可用的 Java 运行环境" : runtime_error);
+    }
+  }
+  if (kind == "jar") {
+    const std::string url = info.value("downloadUrl", "");
+    const std::string sha1 = info.value("downloadSha1", "");
+    const std::string sha256 = info.value("downloadSha256", "");
+    const std::uint64_t size = info.value("downloadSize", 0ULL);
+    const fs::path target = directory / "server.jar";
+    bool downloaded = false;
+    std::string download_error;
+    if (!ensure_verified_file(url, target, sha1, size, downloaded, download_error, effective_download_speed_limit(core)) ||
+        !server_verify_sha256(target, sha256)) {
+      fs::remove(target, ec);
+      return failure(kDownloadFailed, "DOWNLOAD_FAILED", download_error.empty() ? "服务端核心下载失败或校验失败" : download_error);
+    }
+  } else {
+    const fs::path cache_dir = acl_dir(core) / "cache" / "server";
+    fs::create_directories(cache_dir, ec);
+    const fs::path installer_path = cache_dir / (id + "-" + info.value("installerFileName", "installer.jar"));
+    if (!server_download_installer(core, info, installer_path, message)) {
+      return failure(kDownloadFailed, "DOWNLOAD_FAILED", message);
+    }
+    fs::create_directories(acl_dir(core) / "logs", ec);
+    const fs::path log_path = acl_dir(core) / "logs" / ("server-install-" + server_safe_id_part(id) + ".log");
+    const auto quote = [](const std::string& value) {
+#ifdef _WIN32
+      return shell_quote_double(value);
+#else
+      return shell_quote_single(value);
+#endif
+    };
+    std::string command = quote(runtime.executable) + " -jar " + quote(path_utf8(installer_path));
+    if (kind == "fabric") {
+      command += " server -mcversion " + quote(mc_version) + " -loader " + quote(info.value("version", "")) + " -dir " + quote(path_utf8(directory)) + " -downloadMinecraft";
+    } else {
+      command += " --installServer " + quote(path_utf8(directory));
+    }
+    // Some Java installers treat empty proxy environment variables as a
+    // configured proxy with an empty host and crash before downloading.
+    // Only empty variables are removed; real proxy settings are preserved.
+    std::string env_prefix;
+    for (const char* name : {"http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"}) {
+      const char* value = std::getenv(name);
+      if (value != nullptr && value[0] == '\0') {
+#ifdef _WIN32
+        env_prefix += "set \"" + std::string(name) + "=\" && ";
+#else
+        env_prefix += "unset " + std::string(name) + "; ";
+#endif
+      }
+    }
+#ifdef _WIN32
+    command = env_prefix + "cd /d " + quote(path_utf8(directory)) + " && " + command + " > " + quote(path_utf8(log_path)) + " 2>&1";
+#else
+    command = env_prefix + "cd " + quote(path_utf8(directory)) + " && " + command + " > " + quote(path_utf8(log_path)) + " 2>&1";
+#endif
+    const int status = run_shell_command(command.c_str());
+    const std::string detail = log_diagnostic_line(log_path, true);
+    if (status != 0) {
+      return failure(kDownloadFailed, "SERVER_INSTALL_FAILED",
+                     server_core_display_name(core_id) + " 安装器执行失败" +
+                         (detail.empty() ? "，请查看日志 " + path_utf8(log_path) : "：" + detail));
+    }
+    fs::remove(installer_path, ec);
+    if (kind == "fabric") {
+      if (!fs::is_regular_file(directory / "fabric-server-launch.jar", ec) && !fs::is_regular_file(directory / "server.jar", ec)) {
+        return failure(kServerPrepareFailed, "SERVER_PREPARE_FAILED", "Fabric 安装器未生成服务端启动文件");
+      }
+    } else {
+      info["launchArgsFile"] = server_find_launch_args_file(directory);
+      if (info["launchArgsFile"].get<std::string>().empty()) {
+        return failure(kServerPrepareFailed, "SERVER_PREPARE_FAILED", server_core_display_name(core_id) + " 安装器未生成启动参数文件");
+      }
+    }
+  }
+  nlohmann::json metadata = info;
+  metadata["id"] = id;
+  metadata["type"] = "server";
+  metadata["javaVersion"] = {{"majorVersion", java_major}};
+  metadata["aclServer"] = info;
+  const fs::path metadata_path = directory / "server-core.json";
+  const fs::path temp_meta = path_utf8(metadata_path) + ".tmp";
+  {
+    std::ofstream output(temp_meta, std::ios::binary | std::ios::trunc);
+    output << metadata.dump(2);
+    if (!output.good()) {
+      return failure(kConfigWriteFailed, "CONFIG_WRITE_FAILED", "无法写入服务端配置");
+    }
+  }
+  fs::remove(metadata_path, ec);
+  ec.clear();
+  fs::rename(temp_meta, metadata_path, ec);
+  if (ec) {
+    fs::remove(temp_meta, ec);
+    return failure(kConfigWriteFailed, "CONFIG_WRITE_FAILED", "无法保存服务端配置");
+  }
+  nlohmann::json status = build_server_status(core, id, metadata);
+  status["downloaded"] = true;
+  status["info"] = info;
+  return success(status);
 }
 
 AclResult acl_server_list(AclCore* core, const char* request_json) {
-  (void)core;
-  (void)request_json;
-  return failure(kNotImplemented, "NOT_OPEN_SOURCE", "联机服务未开源");
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error) || !reject_unknown_keys(request, {}, error)) {
+    return error;
+  }
+  nlohmann::json servers = nlohmann::json::array();
+  std::error_code ec;
+  std::vector<std::string> ids;
+  for (const fs::path& root : {java_dir(core) / "servers", java_dir(core) / "server"}) {
+    if (!fs::is_directory(root, ec)) {
+      ec.clear();
+      continue;
+    }
+    for (const auto& entry : fs::directory_iterator(root, ec)) {
+      if (!entry.is_directory(ec)) continue;
+      const std::string id = path_utf8(entry.path().filename());
+      if (valid_server_version_id(id) && fs::is_regular_file(entry.path() / "server-core.json", ec) &&
+          std::find(ids.begin(), ids.end(), id) == ids.end()) {
+        ids.push_back(id);
+      }
+    }
+    ec.clear();
+  }
+  std::sort(ids.begin(), ids.end());
+  for (const auto& id : ids) {
+    nlohmann::json metadata;
+    if (read_version_metadata(core, id, metadata)) {
+      servers.push_back(build_server_status(core, id, metadata));
+    }
+  }
+  return success({{"servers", servers}});
 }
 
 AclResult acl_server_prepare(AclCore* core, const char* request_json) {
-  (void)core;
-  (void)request_json;
-  return failure(kNotImplemented, "NOT_OPEN_SOURCE", "联机服务未开源");
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error)) {
+    return error;
+  }
+  if (!reject_unknown_keys(request, {"id"}, error)) {
+    return error;
+  }
+  if (!request.contains("id") || !request["id"].is_string()) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "id must be a string");
+  }
+  const std::string id = request["id"].get<std::string>();
+  if (!valid_server_version_id(id)) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "id contains invalid characters");
+  }
+  nlohmann::json metadata;
+  if (!read_version_metadata(core, id, metadata)) {
+    return failure(kVersionNotFound, "VERSION_NOT_FOUND", "请先安装该 Java 版本");
+  }
+  bool downloaded = false;
+  int32_t error_code = kOk;
+  std::string error_key;
+  std::string message;
+  if (!ensure_server_jar(core, id, metadata, downloaded, error_code, error_key, message)) {
+    return failure(error_code, error_key, message);
+  }
+  nlohmann::json status = build_server_status(core, id, metadata);
+  status["downloaded"] = downloaded;
+  return success(status);
 }
 
 AclResult acl_server_configure(AclCore* core, const char* request_json) {
-  (void)core;
-  (void)request_json;
-  return failure(kNotImplemented, "NOT_OPEN_SOURCE", "联机服务未开源");
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error)) {
+    return error;
+  }
+  if (!reject_unknown_keys(request,
+                           {"id", "acceptEula", "port", "autoPort", "motd", "maxPlayers", "viewDistance",
+                            "simulationDistance", "difficulty", "gamemode", "onlineMode", "pvp", "allowNether", "whiteList",
+                            "levelName"},
+                           error)) {
+    return error;
+  }
+  if (!request.contains("id") || !request["id"].is_string()) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "id must be a string");
+  }
+  const std::string id = request["id"].get<std::string>();
+  if (!valid_server_version_id(id)) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "id contains invalid characters");
+  }
+  nlohmann::json metadata;
+  if (!read_version_metadata(core, id, metadata)) {
+    return failure(kVersionNotFound, "VERSION_NOT_FOUND", "version is not installed");
+  }
+  const fs::path directory = server_directory(core, id);
+  const fs::path properties_path = directory / "server.properties";
+  std::map<std::string, std::string> properties = read_server_properties(properties_path);
+  bool auto_port = false;
+  if (request.contains("autoPort")) {
+    if (!request["autoPort"].is_boolean()) {
+      return failure(kInvalidArgument, "INVALID_ARGUMENT", "autoPort must be a boolean");
+    }
+    auto_port = request["autoPort"].get<bool>();
+  }
+  int requested_port = property_as_int(properties, "server-port", 25565);
+  if (request.contains("port")) {
+    if (!request["port"].is_number_integer()) {
+      return failure(kInvalidArgument, "INVALID_ARGUMENT", "port must be an integer");
+    }
+    requested_port = request["port"].get<int>();
+    if (requested_port < 1024 || requested_port > 65535) {
+      return failure(kInvalidArgument, "INVALID_ARGUMENT", "port must be between 1024 and 65535");
+    }
+  }
+  if (auto_port) {
+    const int free_port = find_free_server_port(requested_port);
+    if (free_port == 0) {
+      return failure(kPortUnavailable, "PORT_UNAVAILABLE", "没有找到可用的本地端口");
+    }
+    properties["server-port"] = std::to_string(free_port);
+  } else if (request.contains("port")) {
+    if (!is_port_free(requested_port)) {
+      return failure(kPortUnavailable, "PORT_UNAVAILABLE", "端口 " + std::to_string(requested_port) + " 已被占用");
+    }
+    properties["server-port"] = std::to_string(requested_port);
+  }
+  if (request.contains("motd")) {
+    if (!request["motd"].is_string()) {
+      return failure(kInvalidArgument, "INVALID_ARGUMENT", "motd must be a string");
+    }
+    const std::string motd = trim_ascii(request["motd"].get<std::string>());
+    if (!valid_text_field(motd, 128)) {
+      return failure(kInvalidArgument, "INVALID_ARGUMENT", "motd must be up to 128 bytes without control characters");
+    }
+    properties["motd"] = motd;
+  }
+  const auto apply_int = [&request, &properties](const char* key, const char* property, int minimum, int maximum) -> bool {
+    if (!request.contains(key)) {
+      return true;
+    }
+    if (!request[key].is_number_integer()) {
+      return false;
+    }
+    const int value = request[key].get<int>();
+    if (value < minimum || value > maximum) {
+      return false;
+    }
+    properties[property] = std::to_string(value);
+    return true;
+  };
+  if (!apply_int("maxPlayers", "max-players", 1, 200) || !apply_int("viewDistance", "view-distance", 2, 32) ||
+      !apply_int("simulationDistance", "simulation-distance", 2, 32)) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "玩家数 1-200，视距与模拟距离 2-32");
+  }
+  if (request.contains("difficulty")) {
+    if (!request["difficulty"].is_string()) {
+      return failure(kInvalidArgument, "INVALID_ARGUMENT", "difficulty must be a string");
+    }
+    const std::string value = request["difficulty"].get<std::string>();
+    if (value != "peaceful" && value != "easy" && value != "normal" && value != "hard") {
+      return failure(kInvalidArgument, "INVALID_ARGUMENT", "difficulty must be peaceful, easy, normal or hard");
+    }
+    properties["difficulty"] = value;
+  }
+  if (request.contains("gamemode")) {
+    if (!request["gamemode"].is_string()) {
+      return failure(kInvalidArgument, "INVALID_ARGUMENT", "gamemode must be a string");
+    }
+    const std::string value = request["gamemode"].get<std::string>();
+    if (value != "survival" && value != "creative" && value != "adventure" && value != "spectator") {
+      return failure(kInvalidArgument, "INVALID_ARGUMENT", "gamemode must be survival, creative, adventure or spectator");
+    }
+    properties["gamemode"] = value;
+  }
+  const auto apply_bool = [&request, &properties](const char* key, const char* property) -> bool {
+    if (!request.contains(key)) {
+      return true;
+    }
+    if (!request[key].is_boolean()) {
+      return false;
+    }
+    properties[property] = request[key].get<bool>() ? "true" : "false";
+    return true;
+  };
+  if (!apply_bool("onlineMode", "online-mode") || !apply_bool("pvp", "pvp") || !apply_bool("allowNether", "allow-nether") ||
+      !apply_bool("whiteList", "white-list")) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "onlineMode, pvp, allowNether and whiteList must be booleans");
+  }
+  if (request.contains("levelName")) {
+    if (!request["levelName"].is_string()) {
+      return failure(kInvalidArgument, "INVALID_ARGUMENT", "levelName must be a string");
+    }
+    const std::string level_name = request["levelName"].get<std::string>();
+    if (level_name.empty() || level_name.size() > 32 || level_name == "." || level_name == "..") {
+      return failure(kInvalidArgument, "INVALID_ARGUMENT", "levelName must be 1 to 32 characters");
+    }
+    for (const unsigned char ch : level_name) {
+      const bool allowed = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_' ||
+                           ch == '-';
+      if (!allowed) {
+        return failure(kInvalidArgument, "INVALID_ARGUMENT", "levelName只有字母、数字、下划线和短横线可用");
+      }
+    }
+    properties["level-name"] = level_name;
+  }
+  std::string message;
+  if (!write_server_properties(properties_path, properties, message)) {
+    return failure(kServerPrepareFailed, "SERVER_PREPARE_FAILED", message);
+  }
+  if (request.contains("acceptEula")) {
+    if (!request["acceptEula"].is_boolean()) {
+      return failure(kInvalidArgument, "INVALID_ARGUMENT", "acceptEula must be a boolean");
+    }
+    if (request["acceptEula"].get<bool>() && !write_server_eula(directory, message)) {
+      return failure(kServerPrepareFailed, "SERVER_PREPARE_FAILED", message);
+    }
+  }
+  return success(build_server_status(core, id, metadata));
 }
 
 AclResult acl_server_status(AclCore* core, const char* request_json) {
-  (void)core;
-  (void)request_json;
-  return failure(kNotImplemented, "NOT_OPEN_SOURCE", "联机服务未开源");
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error)) {
+    return error;
+  }
+  if (!reject_unknown_keys(request, {"id"}, error)) {
+    return error;
+  }
+  if (!request.contains("id") || !request["id"].is_string()) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "id must be a string");
+  }
+  const std::string id = request["id"].get<std::string>();
+  if (!valid_server_version_id(id)) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "id contains invalid characters");
+  }
+  nlohmann::json metadata;
+  if (!read_version_metadata(core, id, metadata)) {
+    return failure(kVersionNotFound, "VERSION_NOT_FOUND", "version is not installed");
+  }
+  return success(build_server_status(core, id, metadata));
 }
 
 AclResult acl_server_start(AclCore* core, const char* request_json) {
-  (void)core;
-  (void)request_json;
-  return failure(kNotImplemented, "NOT_OPEN_SOURCE", "联机服务未开源");
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error)) {
+    return error;
+  }
+  if (!reject_unknown_keys(request, {"id", "acceptEula"}, error)) {
+    return error;
+  }
+  if (!request.contains("id") || !request["id"].is_string()) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "id must be a string");
+  }
+  const std::string id = request["id"].get<std::string>();
+  if (!valid_server_version_id(id)) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "id contains invalid characters");
+  }
+  nlohmann::json metadata;
+  if (!read_version_metadata(core, id, metadata)) {
+    return failure(kVersionNotFound, "VERSION_NOT_FOUND", "version is not installed");
+  }
+  const fs::path directory = server_directory(core, id);
+  long long existing_pid = 0;
+  int existing_port = 0;
+  if (read_server_state(directory, existing_pid, existing_port) && process_alive(existing_pid)) {
+    return failure(kServerAlreadyRunning, "SERVER_ALREADY_RUNNING", "服务端已在运行");
+  }
+  if (request.contains("acceptEula")) {
+    if (!request["acceptEula"].is_boolean()) {
+      return failure(kInvalidArgument, "INVALID_ARGUMENT", "acceptEula must be a boolean");
+    }
+    if (request["acceptEula"].get<bool>()) {
+      std::string message;
+      if (!write_server_eula(directory, message)) {
+        return failure(kServerPrepareFailed, "SERVER_PREPARE_FAILED", message);
+      }
+    }
+  }
+  if (!server_eula_accepted(directory)) {
+    return failure(kEulaNotAccepted, "EULA_NOT_ACCEPTED", "请先阅读并同意 Minecraft 最终用户许可协议（EULA）");
+  }
+  bool downloaded = false;
+  int32_t prepare_code = kOk;
+  std::string prepare_key;
+  std::string prepare_message;
+  if (!ensure_server_jar(core, id, metadata, downloaded, prepare_code, prepare_key, prepare_message)) {
+    return failure(prepare_code, prepare_key, prepare_message);
+  }
+  const std::map<std::string, std::string> properties = read_server_properties(directory / "server.properties");
+  const int port = property_as_int(properties, "server-port", 25565);
+  if (!is_port_free(port)) {
+    return failure(kPortUnavailable, "PORT_UNAVAILABLE", "端口 " + std::to_string(port) + " 端口已被占用");
+  }
+  AppConfig config;
+  if (!load_config(core, config, error)) {
+    return error;
+  }
+  int32_t java_code = kOk;
+  std::string java_key;
+  std::string java_message;
+  const bool manual_java = !config.javaPath.empty();
+  const ResolvedJavaRuntime runtime =
+      resolve_java_runtime_for_version(core, config, metadata, id, !manual_java, java_code, java_key, java_message);
+  if (!runtime.ok || (manual_java && runtime.source != "configured")) {
+    return failure(java_code != kOk ? java_code : kJavaNotFound, java_key.empty() ? "JAVA_NOT_FOUND" : java_key,
+                   java_message.empty() ? "未检测到 Java" : java_message);
+  }
+  nlohmann::json backup = nullptr;
+  std::string backup_error;
+  const std::string level_name = properties.contains("level-name") ? properties.at("level-name") : "world";
+  if (fs::is_directory(directory / level_name)) {
+    create_tar_backup(directory, level_name, backup, backup_error);
+  }
+  const int memory = std::max(512, std::min(65536, config.memoryMb));
+  const int initial_memory = std::min(512, memory);
+  std::error_code ec;
+  std::vector<std::string> arguments = {"-Xms" + std::to_string(initial_memory) + "M",
+                                        "-Xmx" + std::to_string(memory) + "M"};
+  const nlohmann::json server_info = metadata.contains("aclServer") && metadata["aclServer"].is_object()
+                                         ? metadata["aclServer"]
+                                         : nlohmann::json::object();
+  const std::string server_kind = server_info.value("kind", "jar");
+  if (server_kind == "forge" || server_kind == "neoforge") {
+    arguments.push_back("@" + server_info.value("launchArgsFile", ""));
+    arguments.push_back("nogui");
+  } else if (server_kind == "fabric") {
+    arguments.push_back("-jar");
+    arguments.push_back(fs::is_regular_file(directory / "fabric-server-launch.jar", ec) ? "fabric-server-launch.jar" : "server.jar");
+    arguments.push_back("nogui");
+  } else {
+    arguments.push_back("-jar");
+    arguments.push_back("server.jar");
+    const std::string core_id = server_info.value("core", "vanilla");
+    if (core_id != "velocity" && core_id != "waterfall") {
+      arguments.push_back("nogui");
+    }
+  }
+  // Keep our stdout/stderr capture in a dedicated file so it never collides
+  // with the log file the Minecraft server itself writes (logs/latest.log).
+  const fs::path log_path = directory / "logs" / "acl-console.log";
+  std::string spawn_error;
+  const long long pid = spawn_server_process(runtime.executable, arguments, path_utf8(directory), log_path, spawn_error);
+  if (pid <= 0) {
+    return failure(kServerStartFailed, "SERVER_START_FAILED", spawn_error.empty() ? "无法启动服务端进程" : spawn_error);
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(120));
+  if (!process_alive(pid)) {
+    const std::string tail = read_file_tail(log_path, 4096, 8);
+    return failure(kServerStartFailed, "SERVER_START_FAILED",
+                   tail.empty() ? "服务端进程立即退出"
+                                : "服务端进程立即退出：" + tail.substr(0, 400));
+  }
+  const long long started_at = epoch_seconds_now();
+  std::string state_error;
+  if (!write_server_state(directory, pid, port, started_at, state_error)) {
+    stop_process_tree(pid);
+    return failure(kConfigWriteFailed, "CONFIG_WRITE_FAILED", state_error);
+  }
+  emit_event(core, "server.started", {{"id", id}, {"pid", pid}, {"port", port}});
+  nlohmann::json status = build_server_status(core, id, metadata);
+  status["pid"] = pid;
+  status["running"] = true;
+  status["startedAt"] = started_at;
+  status["backup"] = backup;
+  if (!backup_error.empty()) {
+    status["backupError"] = backup_error;
+  }
+  return success(status);
 }
 
 AclResult acl_server_stop(AclCore* core, const char* request_json) {
-  (void)core;
-  (void)request_json;
-  return failure(kNotImplemented, "NOT_OPEN_SOURCE", "联机服务未开源");
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error)) {
+    return error;
+  }
+  if (!reject_unknown_keys(request, {"id"}, error)) {
+    return error;
+  }
+  if (!request.contains("id") || !request["id"].is_string()) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "id must be a string");
+  }
+  const std::string id = request["id"].get<std::string>();
+  if (!valid_server_version_id(id)) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "id contains invalid characters");
+  }
+  const fs::path directory = server_directory(core, id);
+  long long pid = 0;
+  int port = 0;
+  if (!read_server_state(directory, pid, port) || !process_alive(pid)) {
+    std::error_code ec;
+    fs::remove(server_state_path(directory), ec);
+    return failure(kServerNotRunning, "SERVER_NOT_RUNNING", "服务端当前没有运行");
+  }
+#ifdef _WIN32
+  // Ask the Minecraft server console to stop gracefully so worlds are saved
+  // before the process tree is terminated. Give large worlds time to flush.
+  if (send_server_stdin_line(pid, "stop\r\n")) {
+    for (int attempt = 0; attempt < 150 && process_alive(pid); ++attempt) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+  }
+#endif
+  if (!stop_process_tree(pid)) {
+    return failure(kServerStopFailed, "SERVER_STOP_FAILED", "无法停止服务端进程");
+  }
+#ifdef _WIN32
+  close_server_stdin(pid);
+#endif
+  std::error_code ec;
+  fs::remove(server_state_path(directory), ec);
+  emit_event(core, "server.stopped", {{"id", id}, {"pid", pid}});
+  return success({{"id", id}, {"pid", pid}, {"stopped", true}});
 }
 
 AclResult acl_server_backup(AclCore* core, const char* request_json) {
-  (void)core;
-  (void)request_json;
-  return failure(kNotImplemented, "NOT_OPEN_SOURCE", "联机服务未开源");
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error)) {
+    return error;
+  }
+  if (!reject_unknown_keys(request, {"id"}, error)) {
+    return error;
+  }
+  if (!request.contains("id") || !request["id"].is_string()) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "id must be a string");
+  }
+  const std::string id = request["id"].get<std::string>();
+  if (!valid_server_version_id(id)) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "id contains invalid characters");
+  }
+  nlohmann::json metadata;
+  if (!read_version_metadata(core, id, metadata)) {
+    return failure(kVersionNotFound, "VERSION_NOT_FOUND", "version is not installed");
+  }
+  const fs::path directory = server_directory(core, id);
+  const std::map<std::string, std::string> properties = read_server_properties(directory / "server.properties");
+  const std::string level_name = properties.contains("level-name") ? properties.at("level-name") : "world";
+  nlohmann::json backup = nullptr;
+  std::string message;
+  if (!create_tar_backup(directory, level_name, backup, message)) {
+    return failure(kServerBackupFailed, "SERVER_BACKUP_FAILED", message);
+  }
+  nlohmann::json data = {
+      {"id", id},
+      {"created", !backup.is_null()},
+      {"backup", backup},
+      {"backups", server_backups_json(directory)},
+  };
+  if (backup.is_null()) {
+    data["reason"] = "尚未生成世界存档 " + level_name;
+  }
+  return success(data);
 }
 
 AclResult acl_java_verify(AclCore* core, const char* request_json) {
@@ -23086,7 +32722,7 @@ AclResult acl_version_repair(AclCore* core, const char* request_json) {
   if (!parse_object(request_json, request, error)) {
     return error;
   }
-  if (!reject_unknown_keys(request, {"id"}, error)) {
+  if (!reject_unknown_keys(request, {"id", "edition", "mode"}, error)) {
     return error;
   }
   if (!request.contains("id") || !request["id"].is_string()) {
@@ -23095,6 +32731,103 @@ AclResult acl_version_repair(AclCore* core, const char* request_json) {
   const std::string id = request["id"].get<std::string>();
   if (!safe_relative_path(id) || id.find('/') != std::string::npos || id.find('\\') != std::string::npos) {
     return failure(kInvalidArgument, "INVALID_ARGUMENT", "id is invalid");
+  }
+  const std::string repair_edition = lowercase_ascii(request.value("edition", "java"));
+  const std::string repair_mode = lowercase_ascii(request.value("mode", "missing"));
+  if (repair_edition == "bedrock") {
+    if (repair_mode != "missing" && repair_mode != "full") {
+      return failure(kInvalidArgument, "INVALID_ARGUMENT", "mode must be missing or full");
+    }
+    std::error_code b_ec;
+    const fs::path bedrock_versions = bedrock_dir(core) / "versions";
+    fs::path found_dir;
+    nlohmann::json metadata = nlohmann::json::object();
+    if (fs::is_directory(bedrock_versions, b_ec)) {
+      for (const auto& entry : fs::directory_iterator(bedrock_versions, b_ec)) {
+        if (!entry.is_directory(b_ec)) continue;
+        const std::string folder = path_utf8(entry.path().filename());
+        if (folder.empty() || folder[0] == '.') continue;
+        nlohmann::json parsed = nlohmann::json::object();
+        const fs::path meta_path = entry.path() / "version.json";
+        if (fs::exists(meta_path, b_ec)) {
+          std::ifstream input(meta_path, std::ios::binary);
+          parsed = nlohmann::json::parse(input, nullptr, false);
+          if (parsed.is_discarded() || !parsed.is_object()) parsed = nlohmann::json::object();
+        }
+        if (folder == id || parsed.value("id", "") == id) {
+          found_dir = entry.path();
+          metadata = parsed;
+          break;
+        }
+      }
+    }
+    if (found_dir.empty()) {
+      return failure(kVersionNotFound, "VERSION_NOT_FOUND", "找不到这个基岩版版本");
+    }
+    const std::string catalog_id = metadata.value("catalogId", "");
+    if (repair_mode == "full") {
+      if (catalog_id.empty()) {
+        return failure(kInvalidArgument, "INVALID_ARGUMENT", "导入的基岩版版本没有对应的下载目录，无法覆盖重装；请重新导入完整的游戏文件夹");
+      }
+      nlohmann::json install_req = {{"id", catalog_id}, {"forceReinstall", true}};
+      AclResult installed = acl_bedrock_game_install(core, install_req.dump().c_str());
+      if (installed.code != 0) {
+        return installed;
+      }
+      acl_free_string(installed.json);
+      return success({
+          {"id", id},
+          {"edition", "bedrock"},
+          {"repaired", true},
+          {"healthy", true},
+          {"checked", 0},
+          {"repairedFiles", 1},
+          {"issues", nlohmann::json::array()},
+          {"summary", {{"id", id}, {"edition", "bedrock"}, {"method", "redownload"}}},
+      });
+    }
+    const std::string package_name = metadata.value("package", "");
+    const std::string family_name = metadata.value("packageFamilyName", "");
+    const std::string gdk_version = metadata.value("gdkVersion", id);
+    const fs::path package_path = found_dir / package_name;
+    if (package_name.empty() || !fs::is_regular_file(package_path, b_ec)) {
+      return failure(kBedrockNotInstalled, "BEDROCK_PACKAGE_NOT_FOUND",
+                     "这个版本缺少本地安装包，无法比对缺失文件；请使用“覆盖重装”重新下载完整文件，或重新导入完整游戏文件夹");
+    }
+#ifdef _WIN32
+    std::string repair_error;
+    if (text_ends_with_case_insensitive(package_name, ".msixvc") || metadata.value("storeInstall", false)) {
+      std::string family_out;
+      if (!repair_bedrock_gdk_install(core, found_dir, id, metadata, repair_error, family_out)) {
+        return failure(kBedrockNotInstalled, "BEDROCK_INSTALL_FAILED",
+                       repair_error.empty() ? "补全基岩版文件失败，请尝试覆盖重装" : repair_error);
+      }
+      metadata["extracted"] = true;
+      metadata["runtimeManaged"] = false;
+      metadata["directInstall"] = true;
+      metadata["storeInstall"] = true;
+      if (!family_out.empty()) metadata["packageFamilyName"] = family_out;
+      std::string write_error;
+      write_text_atomic(found_dir / "version.json", metadata.dump(2) + "\n", write_error);
+    } else {
+      if (!install_bedrock_appx_package(package_path, family_name, repair_error, gdk_version)) {
+        return failure(kBedrockNotInstalled, "BEDROCK_INSTALL_FAILED",
+                       repair_error.empty() ? "补全基岩版文件失败，请尝试覆盖重装" : repair_error);
+      }
+    }
+    return success({
+        {"id", id},
+        {"edition", "bedrock"},
+        {"repaired", true},
+        {"healthy", true},
+        {"checked", 0},
+        {"repairedFiles", 1},
+        {"issues", nlohmann::json::array()},
+        {"summary", {{"id", id}, {"edition", "bedrock"}, {"method", "local-package"}}},
+    });
+#else
+    return failure(kInvalidArgument, "NOT_SUPPORTED", "当前系统不支持补全基岩版文件");
+#endif
   }
   const fs::path version_dir = java_dir(core) / "versions" / id;
   const fs::path metadata_path = version_dir / (id + ".json");
@@ -23179,7 +32912,7 @@ AclResult acl_java_diagnose(AclCore* core, const char* request_json) {
   if (!parse_object(request_json, request, error)) {
     return error;
   }
-  if (!reject_unknown_keys(request, {"id", "exitCode"}, error)) {
+  if (!reject_unknown_keys(request, {"id", "exitCode", "includeLogs"}, error)) {
     return error;
   }
   AppConfig config;
@@ -23200,6 +32933,13 @@ AclResult acl_java_diagnose(AclCore* core, const char* request_json) {
     }
     crash_exit_code = request["exitCode"].get<int>();
   }
+  bool include_logs = true;
+  if (request.contains("includeLogs")) {
+    if (!request["includeLogs"].is_boolean()) {
+      return failure(kInvalidArgument, "INVALID_ARGUMENT", "includeLogs must be a boolean");
+    }
+    include_logs = request["includeLogs"].get<bool>();
+  }
   if (version_id.empty()) {
     return failure(kVersionNotSelected, "VERSION_NOT_SELECTED", "请先选择 Java 版本");
   }
@@ -23207,7 +32947,7 @@ AclResult acl_java_diagnose(AclCore* core, const char* request_json) {
       version_id.find('\\') != std::string::npos) {
     return failure(kInvalidArgument, "INVALID_ARGUMENT", "id is invalid");
   }
-  return success(build_java_diagnosis(core, config, version_id, crash_exit_code));
+  return success(build_java_diagnosis(core, config, version_id, crash_exit_code, include_logs));
 }
 
 AclResult acl_java_repair(AclCore* core, const char* request_json) {
@@ -23219,7 +32959,7 @@ AclResult acl_java_repair(AclCore* core, const char* request_json) {
   if (!parse_object(request_json, request, error)) {
     return error;
   }
-  if (!reject_unknown_keys(request, {"id", "exitCode"}, error)) {
+  if (!reject_unknown_keys(request, {"id", "exitCode", "includeLogs"}, error)) {
     return error;
   }
   AppConfig config;
@@ -23240,6 +32980,13 @@ AclResult acl_java_repair(AclCore* core, const char* request_json) {
     }
     crash_exit_code = request["exitCode"].get<int>();
   }
+  bool include_logs = true;
+  if (request.contains("includeLogs")) {
+    if (!request["includeLogs"].is_boolean()) {
+      return failure(kInvalidArgument, "INVALID_ARGUMENT", "includeLogs must be a boolean");
+    }
+    include_logs = request["includeLogs"].get<bool>();
+  }
   if (version_id.empty()) {
     return failure(kVersionNotSelected, "VERSION_NOT_SELECTED", "请先选择 Java 版本");
   }
@@ -23247,7 +32994,7 @@ AclResult acl_java_repair(AclCore* core, const char* request_json) {
       version_id.find('\\') != std::string::npos) {
     return failure(kInvalidArgument, "INVALID_ARGUMENT", "id is invalid");
   }
-  const nlohmann::json before = build_java_diagnosis(core, config, version_id, crash_exit_code);
+  const nlohmann::json before = build_java_diagnosis(core, config, version_id, crash_exit_code, include_logs);
   nlohmann::json actions = nlohmann::json::array();
   nlohmann::json failed_actions = nlohmann::json::array();
   bool need_file_repair = false;
@@ -23462,7 +33209,19 @@ AclResult acl_java_repair(AclCore* core, const char* request_json) {
   if (!load_config(core, refreshed, reload_error)) {
     refreshed = config;
   }
-  const nlohmann::json after = build_java_diagnosis(core, refreshed, version_id, crash_exit_code);
+  if (!actions.empty() && failed_actions.empty()) {
+    // Keep the old launcher log for reference, but rotate it so the next
+    // check does not report an already-repaired crash from a stale log.
+    std::error_code rotate_ec;
+    const fs::path launch_log = current_version_game_dir(core, refreshed) / "logs" / "acl-launch.log";
+    if (fs::is_regular_file(launch_log, rotate_ec)) {
+      const fs::path old_log = launch_log.parent_path() / "acl-launch.prev.log";
+      fs::remove(old_log, rotate_ec);
+      rotate_ec.clear();
+      fs::rename(launch_log, old_log, rotate_ec);
+    }
+  }
+  const nlohmann::json after = build_java_diagnosis(core, refreshed, version_id, 0, false);
   return success({
       {"id", version_id},
       {"repaired", !actions.empty()},
@@ -23748,189 +33507,1691 @@ AclResult acl_world_restore(AclCore* core, const char* request_json) {
 }
 
 AclResult acl_friend_account_send_code(AclCore* core, const char* request_json) {
-  (void)core;
-  (void)request_json;
-  return failure(kNotImplemented, "NOT_OPEN_SOURCE", "联机服务未开源");
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error) || !reject_unknown_keys(request, {"email", "purpose"}, error)) {
+    return error;
+  }
+  if (!request.contains("email") || !request["email"].is_string()) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "email must be a string");
+  }
+  const std::string email = lowercase_ascii(trim_ascii(request["email"].get<std::string>()));
+  if (!valid_acl_email(email)) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "请输入正确的邮箱");
+  }
+  if (request.contains("purpose")) {
+    if (!request["purpose"].is_string()) {
+      return failure(kInvalidArgument, "INVALID_ARGUMENT", "purpose must be a string");
+    }
+    const std::string purpose = request["purpose"].get<std::string>();
+    if (purpose != "register") {
+      return failure(kInvalidArgument, "INVALID_ARGUMENT", "请在 ACL 官网重置密码");
+    }
+  }
+  CloudResponse response;
+  if (!cloud_send("POST", "/api/v1/auth/verify-email/resend", {{"email", email}}, "", response, error)) {
+    return error;
+  }
+  if (!cloud_success(response)) {
+    return cloud_failure(response);
+  }
+  nlohmann::json data = {
+      {"sent", true},
+      {"message", "验证码已重新发送"},
+  };
+  if (response.payload.contains("dev_code") && response.payload["dev_code"].is_string()) {
+    data["devCode"] = response.payload["dev_code"];
+  }
+  return success(data);
 }
 
 AclResult acl_friend_account_register(AclCore* core, const char* request_json) {
-  (void)core;
-  (void)request_json;
-  return failure(kNotImplemented, "NOT_OPEN_SOURCE", "联机服务未开源");
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error) || !reject_unknown_keys(request, {"email", "username", "password"}, error)) {
+    return error;
+  }
+  if (!request.contains("email") || !request["email"].is_string() || !request.contains("username") ||
+      !request["username"].is_string() || !request.contains("password") || !request["password"].is_string()) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "email, username and password are required");
+  }
+  const std::string email = lowercase_ascii(trim_ascii(request["email"].get<std::string>()));
+  const std::string username = trim_ascii(request["username"].get<std::string>());
+  const std::string password = request["password"].get<std::string>();
+  if (!valid_acl_email(email)) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "请输入正确的邮箱");
+  }
+  if (!valid_acl_username(username)) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "ACL 用户名需为 3 至 16 位，支持中文、字母、数字和下划线");
+  }
+  if (!valid_acl_password(password)) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "密码长度需为 6 至 24 位");
+  }
+  CloudResponse response;
+  std::vector<std::string> response_headers;
+  if (!cloud_send_auth("POST", "/api/v1/auth/register", {{"username", username}, {"email", email}, {"password", password}}, "", "",
+                       response, error, &response_headers)) {
+    return error;
+  }
+  if (!cloud_success(response)) {
+    return cloud_failure(response);
+  }
+  nlohmann::json state;
+  std::string message;
+  if (!load_friends_state(core, state, message)) {
+    return failure(kFriendStorageFailed, "FRIEND_STORAGE_FAILED", message);
+  }
+  if (!store_cloud_session(state, response.payload, extract_session_cookie(response_headers))) {
+    return failure(kCloudRejected, "CLOUD_REQUEST_FAILED", "账号服务未返回有效的会话");
+  }
+  if (!finish_acl_login_microsoft_sync(core, state, message)) {
+    return failure(kFriendStorageFailed, "FRIEND_STORAGE_FAILED", message);
+  }
+  return success(friend_overview_response(core, state, "已登录 ACL 账户"));
 }
 
 AclResult acl_friend_account_verify_email(AclCore* core, const char* request_json) {
-  (void)core;
-  (void)request_json;
-  return failure(kNotImplemented, "NOT_OPEN_SOURCE", "联机服务未开源");
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error) || !reject_unknown_keys(request, {"email", "code"}, error)) {
+    return error;
+  }
+  if (!request.contains("email") || !request["email"].is_string() || !request.contains("code") || !request["code"].is_string()) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "email and code are required");
+  }
+  const std::string email = lowercase_ascii(trim_ascii(request["email"].get<std::string>()));
+  const std::string code = trim_ascii(request["code"].get<std::string>());
+  if (!valid_acl_email(email)) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "请输入正确的邮箱");
+  }
+  if (code.size() != 6 || code.find_first_not_of("0123456789") != std::string::npos) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "请输入 6 位邮箱验证码");
+  }
+  CloudResponse response;
+  std::vector<std::string> response_headers;
+  if (!cloud_send_auth("POST", "/api/v1/auth/verify-email", {{"email", email}, {"code", code}}, "", "", response, error,
+                       &response_headers)) {
+    return error;
+  }
+  if (!cloud_success(response)) {
+    return cloud_failure(response);
+  }
+  const std::string cookie = extract_session_cookie(response_headers);
+  nlohmann::json state;
+  std::string message;
+  if (!load_friends_state(core, state, message)) {
+    return failure(kFriendStorageFailed, "FRIEND_STORAGE_FAILED", message);
+  }
+  if (!store_cloud_session(state, response.payload, cookie)) {
+    return failure(kCloudRejected, "CLOUD_REQUEST_FAILED", "账号服务未返回有效的会话");
+  }
+  if (!finish_acl_login_microsoft_sync(core, state, message)) {
+    return failure(kFriendStorageFailed, "FRIEND_STORAGE_FAILED", message);
+  }
+  return success(friend_overview_response(core, state, "邮箱已验证，已登录 ACL 账户"));
 }
 
 AclResult acl_friend_account_login(AclCore* core, const char* request_json) {
-  (void)core;
-  (void)request_json;
-  return failure(kNotImplemented, "NOT_OPEN_SOURCE", "联机服务未开源");
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error) || !reject_unknown_keys(request, {"identifier", "password"}, error)) {
+    return error;
+  }
+  if (!request.contains("identifier") || !request["identifier"].is_string() || !request.contains("password") ||
+      !request["password"].is_string()) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "identifier and password are required");
+  }
+  std::string identifier = trim_ascii(request["identifier"].get<std::string>());
+  const std::string password = request["password"].get<std::string>();
+  if (identifier.empty()) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "请输入注册邮箱或 ACL ID");
+  }
+  if (!valid_acl_password(password)) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "密码长度需为 6 至 24 位");
+  }
+  const bool has_at = identifier.find('@') != std::string::npos;
+  if (has_at) {
+    identifier = lowercase_ascii(identifier);
+    if (!valid_acl_email(identifier)) {
+      return failure(kInvalidArgument, "INVALID_ARGUMENT", "请输入注册邮箱或 ACL ID");
+    }
+  } else {
+    identifier = normalize_acl_id(identifier);
+    if (!valid_acl_id_format(identifier)) {
+      return failure(kInvalidArgument, "INVALID_ARGUMENT", "请输入注册邮箱或 ACL ID");
+    }
+  }
+  CloudResponse response;
+  std::vector<std::string> response_headers;
+  if (!cloud_send_auth("POST", "/api/v1/auth/login", {{"identifier", identifier}, {"password", password}}, "", "", response, error,
+                       &response_headers)) {
+    return error;
+  }
+  if (!cloud_success(response)) {
+    return cloud_failure(response);
+  }
+  if (response.payload.value("two_factor_required", false)) {
+    const std::string masked = response.payload.value("masked_email", "");
+    nlohmann::json challenge = {
+        {"twoFactorRequired", true},
+        {"challengeToken", response.payload.value("challenge_token", "")},
+        {"maskedEmail", masked},
+        {"expiresIn", response.payload.value("expires_in", 600)},
+        {"message", masked.empty() ? "验证码已发送到注册邮箱" : "验证码已发送到 " + masked},
+    };
+    if (response.payload.contains("dev_code")) {
+      challenge["devCode"] = response.payload.value("dev_code", "");
+    }
+    return success(challenge);
+  }
+  nlohmann::json state;
+  std::string message;
+  if (!load_friends_state(core, state, message)) {
+    return failure(kFriendStorageFailed, "FRIEND_STORAGE_FAILED", message);
+  }
+  if (!store_cloud_session(state, response.payload, extract_session_cookie(response_headers))) {
+    return failure(kCloudRejected, "CLOUD_REQUEST_FAILED", "账号服务未返回有效的会话");
+  }
+  if (!finish_acl_login_microsoft_sync(core, state, message)) {
+    return failure(kFriendStorageFailed, "FRIEND_STORAGE_FAILED", message);
+  }
+  return success(friend_overview_response(core, state, "已登录 ACL 账户"));
+}
+
+static nlohmann::json login_challenge_from_response(const CloudResponse& response) {
+  const std::string masked = response.payload.value("masked_email", "");
+  nlohmann::json challenge = {
+      {"twoFactorRequired", true},
+      {"challengeToken", response.payload.value("challenge_token", "")},
+      {"maskedEmail", masked},
+      {"expiresIn", response.payload.value("expires_in", 600)},
+      {"message", masked.empty() ? "验证码已发送到注册邮箱" : "验证码已发送到 " + masked},
+  };
+  if (response.payload.contains("dev_code")) {
+    challenge["devCode"] = response.payload.value("dev_code", "");
+  }
+  return challenge;
 }
 
 AclResult acl_friend_account_refresh_session(AclCore* core, const char* request_json) {
-  (void)core;
-  (void)request_json;
-  return failure(kNotImplemented, "NOT_OPEN_SOURCE", "联机服务未开源");
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error) || !reject_unknown_keys(request, {}, error)) {
+    return error;
+  }
+  nlohmann::json state;
+  std::string message;
+  if (!load_friends_state(core, state, message)) {
+    return failure(kFriendStorageFailed, "FRIEND_STORAGE_FAILED", message);
+  }
+  const std::string cookie = session_token(state);
+  if (cookie.empty()) {
+    return success(friend_overview_response(core, state));
+  }
+  CloudResponse response;
+  std::vector<std::string> response_headers;
+  if (!cloud_send_auth("GET", "/api/v1/auth/session", nlohmann::json(), cookie, "", response, error, &response_headers)) {
+    return error;
+  }
+  if (response.status == 401) {
+    clear_cloud_session(state);
+    if (!save_friends_state(core, state, message)) {
+      return failure(kFriendStorageFailed, "FRIEND_STORAGE_FAILED", message);
+    }
+    nlohmann::json overview = friend_overview_response(core, state, "登录已过期，请重新登录");
+    overview["sessionExpired"] = true;
+    return success(overview);
+  }
+  if (!cloud_success(response)) {
+    return cloud_failure(response);
+  }
+  std::string next_cookie = extract_session_cookie(response_headers);
+  if (next_cookie.empty()) {
+    next_cookie = cookie;
+  }
+  if (!store_cloud_session(state, response.payload, next_cookie)) {
+    return failure(kCloudRejected, "CLOUD_REQUEST_FAILED", "账号数据无效");
+  }
+  if (!finish_acl_login_microsoft_sync(core, state, message)) {
+    return failure(kFriendStorageFailed, "FRIEND_STORAGE_FAILED", message);
+  }
+  return success(friend_overview_response(core, state));
 }
 
 AclResult acl_friend_account_login_2fa(AclCore* core, const char* request_json) {
-  (void)core;
-  (void)request_json;
-  return failure(kNotImplemented, "NOT_OPEN_SOURCE", "联机服务未开源");
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error) || !reject_unknown_keys(request, {"challengeToken", "code"}, error)) {
+    return error;
+  }
+  const std::string challenge = request.value("challengeToken", "");
+  const std::string code = trim_ascii(request.value("code", ""));
+  if (challenge.empty()) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "登录验证已失效，请重新登录");
+  }
+  if (code.size() != 6 || code.find_first_not_of("0123456789") != std::string::npos) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "请输入 6 位邮箱验证码");
+  }
+  CloudResponse response;
+  std::vector<std::string> response_headers;
+  if (!cloud_send_auth("POST", "/api/v1/auth/login/verify", {{"challenge_token", challenge}, {"code", code}}, "", "", response,
+                       error, &response_headers)) {
+    return error;
+  }
+  if (!cloud_success(response)) {
+    return cloud_failure(response);
+  }
+  nlohmann::json state;
+  std::string message;
+  if (!load_friends_state(core, state, message)) {
+    return failure(kFriendStorageFailed, "FRIEND_STORAGE_FAILED", message);
+  }
+  if (!store_cloud_session(state, response.payload, extract_session_cookie(response_headers))) {
+    return failure(kCloudRejected, "CLOUD_REQUEST_FAILED", "账号服务未返回有效的会话");
+  }
+  if (!finish_acl_login_microsoft_sync(core, state, message)) {
+    return failure(kFriendStorageFailed, "FRIEND_STORAGE_FAILED", message);
+  }
+  return success(friend_overview_response(core, state, "已登录 ACL 账户"));
 }
 
 AclResult acl_friend_account_login_2fa_resend(AclCore* core, const char* request_json) {
-  (void)core;
-  (void)request_json;
-  return failure(kNotImplemented, "NOT_OPEN_SOURCE", "联机服务未开源");
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error) || !reject_unknown_keys(request, {"challengeToken"}, error)) {
+    return error;
+  }
+  const std::string challenge = request.value("challengeToken", "");
+  if (challenge.empty()) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "登录验证已失效，请重新登录");
+  }
+  CloudResponse response;
+  if (!cloud_send_auth("POST", "/api/v1/auth/login/resend", {{"challenge_token", challenge}}, "", "", response, error)) {
+    return error;
+  }
+  if (!cloud_success(response)) {
+    return cloud_failure(response);
+  }
+  return success(login_challenge_from_response(response));
 }
 
 AclResult acl_friend_account_link_microsoft(AclCore* core, const char* request_json) {
-  (void)core;
-  (void)request_json;
-  return failure(kNotImplemented, "NOT_OPEN_SOURCE", "联机服务未开源");
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error) || !reject_unknown_keys(request, {}, error)) {
+    return error;
+  }
+  nlohmann::json state;
+  std::string message;
+  if (!load_friends_state(core, state, message)) {
+    return failure(kFriendStorageFailed, "FRIEND_STORAGE_FAILED", message);
+  }
+  std::string cookie;
+  if (!require_cloud_session(state, cookie, error)) {
+    return error;
+  }
+  const std::vector<AccountData> saved = load_saved_accounts(core);
+  bool has_microsoft = false;
+  for (const auto& item : saved) {
+    if (item.linked) { has_microsoft = true; break; }
+  }
+  if (!has_microsoft) {
+    return failure(kMicrosoftAuthFailed, "MICROSOFT_AUTH_FAILED", "请先登录微软账号");
+  }
+  std::string sync_message;
+  if (!sync_microsoft_accounts_cloud(core, sync_message, true)) {
+    const bool limit = sync_message.find("10 个") != std::string::npos || sync_message.find("最多绑定") != std::string::npos;
+    return failure(kCloudRejected, limit ? "MICROSOFT_ACCOUNT_LIMIT" : "CLOUD_REQUEST_FAILED",
+                   sync_message.empty() ? "同步微软账号失败" : sync_message);
+  }
+  if (!load_friends_state(core, state, message)) {
+    return failure(kFriendStorageFailed, "FRIEND_STORAGE_FAILED", message);
+  }
+  return success(friend_overview_response(core, state, "已绑定微软账号"));
 }
 
 AclResult acl_friend_account_unlink_microsoft(AclCore* core, const char* request_json) {
-  (void)core;
-  (void)request_json;
-  return failure(kNotImplemented, "NOT_OPEN_SOURCE", "联机服务未开源");
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error) || !reject_unknown_keys(request, {"microsoftId", "id"}, error)) {
+    return error;
+  }
+  nlohmann::json state;
+  std::string message;
+  if (!load_friends_state(core, state, message)) {
+    return failure(kFriendStorageFailed, "FRIEND_STORAGE_FAILED", message);
+  }
+  std::string cookie;
+  if (!require_cloud_session(state, cookie, error)) {
+    return error;
+  }
+  std::string target_id;
+  if (request.contains("microsoftId") && request["microsoftId"].is_string()) {
+    target_id = trim_ascii(request["microsoftId"].get<std::string>());
+  } else if (request.contains("id") && request["id"].is_string()) {
+    target_id = trim_ascii(request["id"].get<std::string>());
+  }
+  if (target_id.empty()) {
+    const AccountData active = load_account(core);
+    if (active.linked) {
+      target_id = active.id;
+    } else {
+      const std::vector<AccountData> saved = load_saved_accounts(core);
+      if (!saved.empty()) target_id = saved.front().id;
+    }
+  }
+  if (target_id.empty()) {
+    return failure(kMicrosoftAuthFailed, "MICROSOFT_AUTH_FAILED", "当前没有已绑定的微软账号");
+  }
+  std::string unbind_message;
+  if (!unbind_microsoft_account_cloud(core, target_id, unbind_message)) {
+    return failure(kFriendStorageFailed, "FRIEND_STORAGE_FAILED", unbind_message);
+  }
+  if (!load_friends_state(core, state, message)) {
+    return failure(kFriendStorageFailed, "FRIEND_STORAGE_FAILED", message);
+  }
+  return success(friend_overview_response(core, state, unbind_message.empty() ? "已解除微软账号绑定" : unbind_message));
 }
 
 AclResult acl_friend_account_logout(AclCore* core, const char* request_json) {
-  (void)core;
-  (void)request_json;
-  return failure(kNotImplemented, "NOT_OPEN_SOURCE", "联机服务未开源");
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error) || !reject_unknown_keys(request, {}, error)) {
+    return error;
+  }
+  nlohmann::json state;
+  std::string message;
+  if (!load_friends_state(core, state, message)) {
+    return failure(kFriendStorageFailed, "FRIEND_STORAGE_FAILED", message);
+  }
+  const std::string cookie = session_token(state);
+  const std::string csrf = state["session"].value("csrfToken", "");
+  if (!cookie.empty()) {
+    CloudResponse response;
+    AclResult ignored{};
+    cloud_send_auth("POST", "/api/v1/auth/logout", nlohmann::json(), cookie, csrf, response, ignored);
+  }
+  clear_cloud_session(state);
+  if (!save_friends_state(core, state, message)) {
+    return failure(kFriendStorageFailed, "FRIEND_STORAGE_FAILED", message);
+  }
+  return success(friend_overview_response(core, state, "已退出 ACL 账户"));
 }
 
 AclResult acl_friend_account_rename(AclCore* core, const char* request_json) {
-  (void)core;
-  (void)request_json;
-  return failure(kNotImplemented, "NOT_OPEN_SOURCE", "联机服务未开源");
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error) || !reject_unknown_keys(request, {"username"}, error)) {
+    return error;
+  }
+  if (!request.contains("username") || !request["username"].is_string()) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "username must be a string");
+  }
+  const std::string username = trim_ascii(request["username"].get<std::string>());
+  if (!valid_acl_username(username)) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "ACL 用户名需为 3 至 16 位，支持中文、字母、数字和下划线");
+  }
+  nlohmann::json state;
+  std::string message;
+  if (!load_friends_state(core, state, message)) {
+    return failure(kFriendStorageFailed, "FRIEND_STORAGE_FAILED", message);
+  }
+  std::string cookie;
+  if (!require_cloud_session(state, cookie, error)) {
+    return error;
+  }
+  const std::string csrf = state["session"].value("csrfToken", "");
+  CloudResponse response;
+  std::vector<std::string> response_headers;
+  if (!cloud_send_auth("PATCH", "/api/v1/me", {{"username", username}}, cookie, csrf, response, error, &response_headers)) {
+    return error;
+  }
+  if (!cloud_success(response)) {
+    return cloud_failure(response);
+  }
+  const std::string next_cookie = extract_session_cookie(response_headers);
+  if (!next_cookie.empty()) {
+    state["session"]["cookie"] = next_cookie;
+  }
+  const nlohmann::json user = response.payload.contains("user") && response.payload["user"].is_object() ? response.payload["user"]
+                                                                                                       : response.payload;
+  if (upsert_cloud_account(state, user).empty()) {
+    return failure(kCloudRejected, "CLOUD_REQUEST_FAILED", "账户数据无效");
+  }
+  if (!save_friends_state(core, state, message)) {
+    return failure(kFriendStorageFailed, "FRIEND_STORAGE_FAILED", message);
+  }
+  return success(friend_overview_response(core, state, "用户名已更新"));
 }
 
 AclResult acl_friend_account_set_avatar(AclCore* core, const char* request_json) {
-  (void)core;
-  (void)request_json;
-  return failure(kNotImplemented, "NOT_OPEN_SOURCE", "联机服务未开源");
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error) || !reject_unknown_keys(request, {"avatar"}, error)) {
+    return error;
+  }
+  if (!request.contains("avatar") || !request["avatar"].is_string()) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "avatar must be a string");
+  }
+  const std::string avatar = request["avatar"].get<std::string>();
+  const bool valid_prefix = avatar.rfind("data:image/png;base64,", 0) == 0 ||
+                            avatar.rfind("data:image/jpeg;base64,", 0) == 0 ||
+                            avatar.rfind("data:image/webp;base64,", 0) == 0;
+  if (avatar.size() < 32 || avatar.size() > 500000 || !valid_prefix) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "头像图片无效");
+  }
+  nlohmann::json state;
+  std::string message;
+  if (!load_friends_state(core, state, message)) {
+    return failure(kFriendStorageFailed, "FRIEND_STORAGE_FAILED", message);
+  }
+  std::string cookie;
+  if (!require_cloud_session(state, cookie, error)) {
+    return error;
+  }
+  const std::string csrf = state["session"].value("csrfToken", "");
+  CloudResponse response;
+  std::vector<std::string> response_headers;
+  if (!cloud_send_auth("PATCH", "/api/v1/me", {{"avatar", avatar}}, cookie, csrf, response, error, &response_headers)) {
+    return error;
+  }
+  if (!cloud_success(response)) {
+    return cloud_failure(response);
+  }
+  const std::string next_cookie = extract_session_cookie(response_headers);
+  if (!next_cookie.empty()) {
+    state["session"]["cookie"] = next_cookie;
+  }
+  const nlohmann::json user = response.payload.contains("user") && response.payload["user"].is_object() ? response.payload["user"]
+                                                                                                       : response.payload;
+  if (upsert_cloud_account(state, user).empty()) {
+    return failure(kCloudRejected, "CLOUD_REQUEST_FAILED", "账户数据无效");
+  }
+  if (!save_friends_state(core, state, message)) {
+    return failure(kFriendStorageFailed, "FRIEND_STORAGE_FAILED", message);
+  }
+  return success(friend_overview_response(core, state, "头像已更新"));
 }
 
 AclResult acl_friend_account_2fa_code(AclCore* core, const char* request_json) {
-  (void)core;
-  (void)request_json;
-  return failure(kNotImplemented, "NOT_OPEN_SOURCE", "联机服务未开源");
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error) || !reject_unknown_keys(request, {"action"}, error)) {
+    return error;
+  }
+  std::string action = lowercase_ascii(request.value("action", "enable"));
+  if (action != "enable" && action != "disable") {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "unsupported action");
+  }
+  nlohmann::json state;
+  std::string message;
+  if (!load_friends_state(core, state, message)) {
+    return failure(kFriendStorageFailed, "FRIEND_STORAGE_FAILED", message);
+  }
+  std::string cookie;
+  if (!require_cloud_session(state, cookie, error)) {
+    return error;
+  }
+  const std::string csrf = state["session"].value("csrfToken", "");
+  CloudResponse response;
+  if (!cloud_send_auth("POST", "/api/v1/me/login-2fa/code", {{"action", action}}, cookie, csrf, response, error)) {
+    return error;
+  }
+  if (!cloud_success(response)) {
+    return cloud_failure(response);
+  }
+  nlohmann::json result = {
+      {"ok", true},
+      {"action", action},
+      {"maskedEmail", response.payload.value("masked_email", "")},
+      {"expiresIn", response.payload.value("expires_in", 600)},
+      {"message", action == "enable" ? "验证码已发送到注册邮箱，输入后开启登录两步验证" : "验证码已发送到注册邮箱，输入后关闭登录两步验证"},
+  };
+  if (response.payload.contains("dev_code")) {
+    result["devCode"] = response.payload.value("dev_code", "");
+  }
+  return success(result);
+}
+
+static AclResult friend_account_toggle_2fa(AclCore* core, const char* request_json, bool enable) {
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error) || !reject_unknown_keys(request, {"code"}, error)) {
+    return error;
+  }
+  const std::string code = trim_ascii(request.value("code", ""));
+  if (code.size() != 6 || code.find_first_not_of("0123456789") != std::string::npos) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "请输入 6 位邮箱验证码");
+  }
+  nlohmann::json state;
+  std::string message;
+  if (!load_friends_state(core, state, message)) {
+    return failure(kFriendStorageFailed, "FRIEND_STORAGE_FAILED", message);
+  }
+  std::string cookie;
+  if (!require_cloud_session(state, cookie, error)) {
+    return error;
+  }
+  const std::string csrf = state["session"].value("csrfToken", "");
+  CloudResponse response;
+  if (!cloud_send_auth("POST", enable ? "/api/v1/me/login-2fa/enable" : "/api/v1/me/login-2fa/disable", {{"code", code}},
+                       cookie, csrf, response, error)) {
+    return error;
+  }
+  if (!cloud_success(response)) {
+    return cloud_failure(response);
+  }
+  nlohmann::json user = response.payload.contains("user") && response.payload["user"].is_object() ? response.payload["user"]
+                                                                                                   : nlohmann::json();
+  if (!user.is_object() || upsert_cloud_account(state, user).empty()) {
+    return failure(kCloudRejected, "CLOUD_REQUEST_FAILED", "账号服务未返回有效的账户数据");
+  }
+  if (!save_friends_state(core, state, message)) {
+    return failure(kFriendStorageFailed, "FRIEND_STORAGE_FAILED", message);
+  }
+  const std::string ok_message = response.payload.value("message", enable ? "登录两步验证已开启" : "登录两步验证已关闭");
+  return success(friend_overview_response(core, state, ok_message));
 }
 
 AclResult acl_friend_account_2fa_enable(AclCore* core, const char* request_json) {
-  (void)core;
-  (void)request_json;
-  return failure(kNotImplemented, "NOT_OPEN_SOURCE", "联机服务未开源");
+  return friend_account_toggle_2fa(core, request_json, true);
 }
 
 AclResult acl_friend_account_2fa_disable(AclCore* core, const char* request_json) {
-  (void)core;
-  (void)request_json;
-  return failure(kNotImplemented, "NOT_OPEN_SOURCE", "联机服务未开源");
+  return friend_account_toggle_2fa(core, request_json, false);
+}
+
+AclResult acl_friend_account_delete_code(AclCore* core, const char* request_json) {
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error) || !reject_unknown_keys(request, {}, error)) {
+    return error;
+  }
+  nlohmann::json state;
+  std::string message;
+  if (!load_friends_state(core, state, message)) {
+    return failure(kFriendStorageFailed, "FRIEND_STORAGE_FAILED", message);
+  }
+  std::string cookie;
+  if (!require_cloud_session(state, cookie, error)) {
+    return error;
+  }
+  const std::string csrf = state["session"].value("csrfToken", "");
+  CloudResponse response;
+  if (!cloud_send_auth("POST", "/api/v1/me/delete/code", nlohmann::json::object(), cookie, csrf, response, error)) {
+    return error;
+  }
+  if (!cloud_success(response)) {
+    return cloud_failure(response);
+  }
+  nlohmann::json result = {
+      {"ok", true},
+      {"maskedEmail", response.payload.value("masked_email", "")},
+      {"expiresIn", response.payload.value("expires_in", 600)},
+      {"message", "验证码已发送到注册邮箱，输入后确认注销 ACL 账户"},
+  };
+  if (response.payload.contains("dev_code")) {
+    result["devCode"] = response.payload.value("dev_code", "");
+  }
+  return success(result);
+}
+
+AclResult acl_friend_account_delete(AclCore* core, const char* request_json) {
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error) || !reject_unknown_keys(request, {"password", "confirmation", "code"}, error)) {
+    return error;
+  }
+  const std::string password = request.value("password", "");
+  const std::string confirmation = trim_ascii(request.value("confirmation", ""));
+  const std::string email_code = trim_ascii(request.value("code", ""));
+  if (password.empty()) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "请输入当前密码");
+  }
+  if (confirmation != "注销") {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "请输入“注销”确认注销账户");
+  }
+  if (email_code.size() != 6 || email_code.find_first_not_of("0123456789") != std::string::npos) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "请输入 6 位邮箱验证码");
+  }
+  nlohmann::json state;
+  std::string message;
+  if (!load_friends_state(core, state, message)) {
+    return failure(kFriendStorageFailed, "FRIEND_STORAGE_FAILED", message);
+  }
+  std::string cookie;
+  if (!require_cloud_session(state, cookie, error)) {
+    return error;
+  }
+  const std::string csrf = state["session"].value("csrfToken", "");
+  const std::string account_id = session_account_id(state);
+  CloudResponse response;
+  if (!cloud_send_auth("POST", "/api/v1/me/delete",
+                       {{"password", password}, {"confirmation", confirmation}, {"code", email_code}}, cookie, csrf, response,
+                       error)) {
+    return error;
+  }
+  if (!cloud_success(response)) {
+    return cloud_failure(response);
+  }
+  if (state.contains("accounts") && state["accounts"].is_array()) {
+    nlohmann::json kept = nlohmann::json::array();
+    for (const auto& account : state["accounts"]) {
+      if (account.is_object() && normalize_acl_id(json_id_string(account.value("aclId", account.value("id", "")))) == account_id) {
+        continue;
+      }
+      kept.push_back(account);
+    }
+    state["accounts"] = kept;
+  }
+  clear_cloud_session(state);
+  if (!save_friends_state(core, state, message)) {
+    return failure(kFriendStorageFailed, "FRIEND_STORAGE_FAILED", message);
+  }
+  return success(friend_overview_response(core, state, "账户已注销，服务器上的数据已全部删除"));
 }
 
 AclResult acl_friend_account_sessions(AclCore* core, const char* request_json) {
-  (void)core;
-  (void)request_json;
-  return failure(kNotImplemented, "NOT_OPEN_SOURCE", "联机服务未开源");
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error) || !reject_unknown_keys(request, {}, error)) {
+    return error;
+  }
+  nlohmann::json state;
+  std::string message;
+  if (!load_friends_state(core, state, message)) {
+    return failure(kFriendStorageFailed, "FRIEND_STORAGE_FAILED", message);
+  }
+  std::string cookie = session_token(state);
+  if (cookie.empty()) {
+    error = failure(kFriendNotLoggedIn, "FRIEND_NOT_LOGGED_IN", "请先登录 ACL 账户");
+    return error;
+  }
+  if (session_account_id(state).empty()) {
+    CloudResponse restore;
+    std::vector<std::string> restore_headers;
+    if (!cloud_send_auth("GET", "/api/v1/auth/session", nlohmann::json(), cookie, "", restore, error, &restore_headers)) {
+      return error;
+    }
+    if (restore.status == 401) {
+      clear_cloud_session(state);
+      save_friends_state(core, state, message);
+      error = failure(kFriendAuthFailed, "FRIEND_AUTH_FAILED", "登录已过期，请重新登录 ACL 账户");
+      return error;
+    }
+    if (!cloud_success(restore)) {
+      return cloud_failure(restore);
+    }
+    const std::string next_cookie = extract_session_cookie(restore_headers).empty() ? cookie : extract_session_cookie(restore_headers);
+    if (!store_cloud_session(state, restore.payload, next_cookie)) {
+      error = failure(kCloudRejected, "CLOUD_REQUEST_FAILED", "账号数据无效");
+      return error;
+    }
+    if (!finish_acl_login_microsoft_sync(core, state, message)) {
+      error = failure(kFriendStorageFailed, "FRIEND_STORAGE_FAILED", message);
+      return error;
+    }
+    cookie = session_token(state);
+  }
+  CloudResponse response;
+  if (!cloud_send("GET", "/api/v1/me/sessions", nlohmann::json(), cookie, response, error)) {
+    return error;
+  }
+  if (!cloud_success(response)) {
+    return cloud_failure(response);
+  }
+  return success(response.payload);
 }
 
 AclResult acl_friend_account_session_revoke(AclCore* core, const char* request_json) {
-  (void)core;
-  (void)request_json;
-  return failure(kNotImplemented, "NOT_OPEN_SOURCE", "联机服务未开源");
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error) || !reject_unknown_keys(request, {"sessionId"}, error)) {
+    return error;
+  }
+  if (!request.contains("sessionId")) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "sessionId is required");
+  }
+  const std::string session_id = json_id_string(request["sessionId"]);
+  bool valid_session_id = !session_id.empty() && session_id.size() <= 128;
+  for (const unsigned char ch : session_id) {
+    if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '-' || ch == '_')) {
+      valid_session_id = false;
+      break;
+    }
+  }
+  if (!valid_session_id) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "sessionId 无效");
+  }
+  nlohmann::json state;
+  std::string message;
+  if (!load_friends_state(core, state, message)) {
+    return failure(kFriendStorageFailed, "FRIEND_STORAGE_FAILED", message);
+  }
+  std::string cookie;
+  if (!require_cloud_session(state, cookie, error)) {
+    return error;
+  }
+  const std::string csrf = state["session"].value("csrfToken", "");
+  CloudResponse response;
+  if (!cloud_send_auth("DELETE", "/api/v1/me/sessions/" + session_id, nlohmann::json(), cookie, csrf, response, error)) {
+    return error;
+  }
+  if (!cloud_success(response)) {
+    return cloud_failure(response);
+  }
+  return success({{"ok", true}});
 }
 
 AclResult acl_friend_account_password_change(AclCore* core, const char* request_json) {
-  (void)core;
-  (void)request_json;
-  return failure(kNotImplemented, "NOT_OPEN_SOURCE", "联机服务未开源");
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error) ||
+      !reject_unknown_keys(request, {"currentPassword", "newPassword"}, error)) {
+    return error;
+  }
+  if (!request.contains("currentPassword") || !request["currentPassword"].is_string() ||
+      !request.contains("newPassword") || !request["newPassword"].is_string()) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "currentPassword and newPassword are required");
+  }
+  const std::string current_password = request["currentPassword"].get<std::string>();
+  const std::string new_password = request["newPassword"].get<std::string>();
+  if (current_password.empty()) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "请填写当前密码");
+  }
+  if (!valid_acl_password(new_password)) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "新密码长度需为 6 至 24 位");
+  }
+  if (new_password == current_password) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "新密码不能与当前密码相同");
+  }
+  nlohmann::json state;
+  std::string message;
+  if (!load_friends_state(core, state, message)) {
+    return failure(kFriendStorageFailed, "FRIEND_STORAGE_FAILED", message);
+  }
+  std::string cookie;
+  if (!require_cloud_session(state, cookie, error)) {
+    return error;
+  }
+  const std::string csrf = state["session"].value("csrfToken", "");
+  CloudResponse response;
+  std::vector<std::string> response_headers;
+  if (!cloud_send_auth("POST", "/api/v1/auth/password/change",
+                       {{"current_password", current_password}, {"new_password", new_password}}, cookie, csrf, response, error,
+                       &response_headers)) {
+    return error;
+  }
+  if (!cloud_success(response)) {
+    return cloud_failure(response);
+  }
+  const std::string next_cookie = extract_session_cookie(response_headers);
+  if (!next_cookie.empty()) {
+    state["session"]["cookie"] = next_cookie;
+  }
+  if (response.payload.contains("csrf_token") && response.payload["csrf_token"].is_string()) {
+    state["session"]["csrfToken"] = response.payload["csrf_token"].get<std::string>();
+  }
+  if (!save_friends_state(core, state, message)) {
+    return failure(kFriendStorageFailed, "FRIEND_STORAGE_FAILED", message);
+  }
+  return success({{"ok", true}, {"message", "密码已修改，其他设备已退出"}});
 }
 
 AclResult acl_friend_account_password_reset(AclCore* core, const char* request_json) {
-  (void)core;
-  (void)request_json;
-  return failure(kNotImplemented, "NOT_OPEN_SOURCE", "联机服务未开源");
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error) || !reject_unknown_keys(request, {"token", "newPassword"}, error)) {
+    return error;
+  }
+  if (!request.contains("token") || !request["token"].is_string() || !request.contains("newPassword") ||
+      !request["newPassword"].is_string()) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "token and newPassword are required");
+  }
+  const std::string token = trim_ascii(request["token"].get<std::string>());
+  const std::string new_password = request["newPassword"].get<std::string>();
+  if (token.empty()) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "token is required");
+  }
+  if (!valid_acl_password(new_password)) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "新密码长度需为 6 至 24 位");
+  }
+  CloudResponse response;
+  if (!cloud_send("POST", "/api/v1/auth/password/reset", {{"token", token}, {"password", new_password}}, "", response, error)) {
+    return error;
+  }
+  if (!cloud_success(response)) {
+    return cloud_failure(response);
+  }
+  return success({{"ok", true}, {"message", "密码已重置"}});
 }
 
 AclResult acl_friend_overview(AclCore* core, const char* request_json) {
-  (void)core;
-  (void)request_json;
-  return failure(kNotImplemented, "NOT_OPEN_SOURCE", "联机服务未开源");
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error) || !reject_unknown_keys(request, {}, error)) {
+    return error;
+  }
+  nlohmann::json state;
+  std::string message;
+  if (!load_friends_state(core, state, message)) {
+    return failure(kFriendStorageFailed, "FRIEND_STORAGE_FAILED", message);
+  }
+  const std::string token = session_token(state);
+  if (!token.empty() && !session_account_id(state).empty()) {
+    long sync_status = 0;
+    std::string sync_message;
+    if (cloud_sync_friends(core, state, token, sync_status, sync_message)) {
+      save_friends_state(core, state, message);
+    } else if (sync_status == 401) {
+      clear_cloud_session(state);
+      save_friends_state(core, state, message);
+      nlohmann::json overview = friend_overview_json(core, state);
+      overview["sessionExpired"] = true;
+      return success(overview);
+    }
+  }
+  return success(friend_overview_json(core, state));
 }
 
 AclResult acl_friend_add(AclCore* core, const char* request_json) {
-  (void)core;
-  (void)request_json;
-  return failure(kNotImplemented, "NOT_OPEN_SOURCE", "联机服务未开源");
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error) || !reject_unknown_keys(request, {"aclId"}, error)) {
+    return error;
+  }
+  std::string target_id;
+  if (!read_acl_id_argument(request, target_id, error)) {
+    return error;
+  }
+  nlohmann::json state;
+  std::string message;
+  if (!load_friends_state(core, state, message)) {
+    return failure(kFriendStorageFailed, "FRIEND_STORAGE_FAILED", message);
+  }
+  std::string token;
+  if (!require_cloud_session(state, token, error)) {
+    return error;
+  }
+  const std::string me = session_account_id(state);
+  if (target_id == me) {
+    return failure(kFriendSelf, "FRIEND_SELF", "不能添加自己为好友");
+  }
+  CloudResponse response;
+  if (!cloud_send("POST", "/api/v1/friends/requests", {{"acl_id", target_id}}, token, response, error)) {
+    return error;
+  }
+  if (!cloud_success(response)) {
+    if (response.status == 404) {
+      return failure(kFriendAccountNotFound, "FRIEND_ACCOUNT_NOT_FOUND", "未找到这个 ACL ID");
+    }
+    if (response.status == 409) {
+      if (response.message.find("已是") != std::string::npos) {
+        return failure(kFriendAlreadyAdded, "FRIEND_ALREADY_ADDED", response.message);
+      }
+      if (response.message.find("已发送") != std::string::npos) {
+        return failure(kFriendRequestExists, "FRIEND_REQUEST_EXISTS", response.message);
+      }
+    }
+    return cloud_failure(response);
+  }
+  const bool accepted = response.payload.value("status", "") == "accepted";
+  long sync_status = 0;
+  std::string sync_message;
+  cloud_sync_friends(core, state, token, sync_status, sync_message);
+  if (!save_friends_state(core, state, message)) {
+    return failure(kFriendStorageFailed, "FRIEND_STORAGE_FAILED", message);
+  }
+  return success(friend_overview_response(core, state, accepted ? "已添加为好友" : "好友申请已发送"));
 }
 
 AclResult acl_friend_request_respond(AclCore* core, const char* request_json) {
-  (void)core;
-  (void)request_json;
-  return failure(kNotImplemented, "NOT_OPEN_SOURCE", "联机服务未开源");
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error) || !reject_unknown_keys(request, {"requestId", "accept"}, error)) {
+    return error;
+  }
+  if (!request.contains("requestId") || !request["requestId"].is_string() || !request.contains("accept") ||
+      !request["accept"].is_boolean()) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "requestId and accept are required");
+  }
+  const std::string request_id = request["requestId"].get<std::string>();
+  const bool accept = request["accept"].get<bool>();
+  nlohmann::json state;
+  std::string message;
+  if (!load_friends_state(core, state, message)) {
+    return failure(kFriendStorageFailed, "FRIEND_STORAGE_FAILED", message);
+  }
+  std::string token;
+  if (!require_cloud_session(state, token, error)) {
+    return error;
+  }
+  std::string target_id;
+  for (const auto& item : state["requests"]) {
+    if (item.is_object() && item.value("id", "") == request_id && item.value("status", "") == "pending" &&
+        item.value("to", "") == session_account_id(state)) {
+      target_id = item.value("from", "");
+      break;
+    }
+  }
+  if (target_id.empty() && valid_acl_id_format(request_id)) {
+    target_id = request_id;
+  }
+  if (target_id.empty()) {
+    return failure(kFriendRequestNotFound, "FRIEND_REQUEST_NOT_FOUND", "好友申请不存在或已处理");
+  }
+  CloudResponse response;
+  if (!cloud_send("POST", "/api/v1/friends/requests/respond", {{"acl_id", target_id}, {"accept", accept}}, token, response, error)) {
+    return error;
+  }
+  if (!cloud_success(response)) {
+    if (response.status == 404) {
+      return failure(kFriendRequestNotFound, "FRIEND_REQUEST_NOT_FOUND", response.message);
+    }
+    return cloud_failure(response);
+  }
+  long sync_status = 0;
+  std::string sync_message;
+  cloud_sync_friends(core, state, token, sync_status, sync_message);
+  if (!save_friends_state(core, state, message)) {
+    return failure(kFriendStorageFailed, "FRIEND_STORAGE_FAILED", message);
+  }
+  return success(friend_overview_response(core, state, accept ? "已同意好友申请" : "已忽略好友申请"));
 }
 
 AclResult acl_friend_request_cancel(AclCore* core, const char* request_json) {
-  (void)core;
-  (void)request_json;
-  return failure(kNotImplemented, "NOT_OPEN_SOURCE", "联机服务未开源");
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error) || !reject_unknown_keys(request, {"requestId"}, error)) {
+    return error;
+  }
+  if (!request.contains("requestId") || !request["requestId"].is_string() ||
+      request["requestId"].get<std::string>().empty()) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "requestId is required");
+  }
+  const std::string request_id = request["requestId"].get<std::string>();
+  nlohmann::json state;
+  std::string message;
+  if (!load_friends_state(core, state, message)) {
+    return failure(kFriendStorageFailed, "FRIEND_STORAGE_FAILED", message);
+  }
+  std::string token;
+  if (!require_cloud_session(state, token, error)) {
+    return error;
+  }
+  std::string target_id;
+  for (const auto& item : state["requests"]) {
+    if (item.is_object() && item.value("id", "") == request_id && item.value("status", "") == "pending" &&
+        item.value("from", "") == session_account_id(state)) {
+      target_id = item.value("to", "");
+      break;
+    }
+  }
+  if (target_id.empty()) {
+    return failure(kFriendRequestNotFound, "FRIEND_REQUEST_NOT_FOUND", "好友申请不存在或已处理");
+  }
+  CloudResponse response;
+  if (!cloud_send("DELETE", "/api/v1/friends/requests/" + target_id, nlohmann::json(), token, response, error)) {
+    return error;
+  }
+  if (!cloud_success(response)) {
+    return cloud_failure(response);
+  }
+  long sync_status = 0;
+  std::string sync_message;
+  cloud_sync_friends(core, state, token, sync_status, sync_message);
+  if (!save_friends_state(core, state, message)) {
+    return failure(kFriendStorageFailed, "FRIEND_STORAGE_FAILED", message);
+  }
+  return success(friend_overview_response(core, state, "已取消好友申请"));
 }
 
 AclResult acl_friend_remove(AclCore* core, const char* request_json) {
-  (void)core;
-  (void)request_json;
-  return failure(kNotImplemented, "NOT_OPEN_SOURCE", "联机服务未开源");
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error) || !reject_unknown_keys(request, {"aclId"}, error)) {
+    return error;
+  }
+  std::string target_id;
+  if (!read_acl_id_argument(request, target_id, error)) {
+    return error;
+  }
+  nlohmann::json state;
+  std::string message;
+  if (!load_friends_state(core, state, message)) {
+    return failure(kFriendStorageFailed, "FRIEND_STORAGE_FAILED", message);
+  }
+  std::string token;
+  if (!require_cloud_session(state, token, error)) {
+    return error;
+  }
+  CloudResponse response;
+  if (!cloud_send("DELETE", "/api/v1/friends/" + target_id, nlohmann::json(), token, response, error)) {
+    return error;
+  }
+  if (!cloud_success(response)) {
+    return cloud_failure(response);
+  }
+  const std::string me = session_account_id(state);
+  nlohmann::json kept_invites = nlohmann::json::array();
+  for (const auto& item : state["invites"]) {
+    if (!item.is_object()) {
+      continue;
+    }
+    const std::string from_id = item.value("from", "");
+    const std::string to_id = item.value("to", "");
+    if ((from_id == me && to_id == target_id) || (from_id == target_id && to_id == me)) {
+      continue;
+    }
+    kept_invites.push_back(item);
+  }
+  state["invites"] = kept_invites;
+  if (state["meta"].contains(me) && state["meta"][me].is_object()) {
+    state["meta"][me].erase(target_id);
+  }
+  long sync_status = 0;
+  std::string sync_message;
+  cloud_sync_friends(core, state, token, sync_status, sync_message);
+  if (!save_friends_state(core, state, message)) {
+    return failure(kFriendStorageFailed, "FRIEND_STORAGE_FAILED", message);
+  }
+  return success(friend_overview_response(core, state, "已删除好友"));
 }
 
 AclResult acl_friend_update(AclCore* core, const char* request_json) {
-  (void)core;
-  (void)request_json;
-  return failure(kNotImplemented, "NOT_OPEN_SOURCE", "联机服务未开源");
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error) || !reject_unknown_keys(request, {"aclId", "favorite", "note"}, error)) {
+    return error;
+  }
+  std::string target_id;
+  if (!read_acl_id_argument(request, target_id, error)) {
+    return error;
+  }
+  bool favorite = false;
+  bool has_favorite = false;
+  std::string note;
+  bool has_note = false;
+  if (request.contains("favorite")) {
+    if (!request["favorite"].is_boolean()) {
+      return failure(kInvalidArgument, "INVALID_ARGUMENT", "favorite must be a boolean");
+    }
+    favorite = request["favorite"].get<bool>();
+    has_favorite = true;
+  }
+  if (request.contains("note")) {
+    if (!request["note"].is_string()) {
+      return failure(kInvalidArgument, "INVALID_ARGUMENT", "note must be a string");
+    }
+    note = trim_ascii(request["note"].get<std::string>());
+    if (!valid_friend_note(note) || note.size() > 32) {
+      return failure(kInvalidArgument, "INVALID_ARGUMENT", "备注不能超过 32 个字符");
+    }
+    has_note = true;
+  }
+  nlohmann::json state;
+  std::string message;
+  if (!load_friends_state(core, state, message)) {
+    return failure(kFriendStorageFailed, "FRIEND_STORAGE_FAILED", message);
+  }
+  std::string token;
+  if (!require_cloud_session(state, token, error)) {
+    return error;
+  }
+  if (!friendship_exists(state, session_account_id(state), target_id)) {
+    return failure(kFriendNotFriend, "FRIEND_NOT_FRIEND", "好友不存在");
+  }
+  if (has_note) {
+    CloudResponse response;
+    if (!cloud_send("PATCH", "/api/v1/friends/" + target_id, {{"note", note}}, token, response, error)) {
+      return error;
+    }
+    if (!cloud_success(response)) {
+      if (response.status == 404) {
+        return failure(kFriendNotFriend, "FRIEND_NOT_FRIEND", response.message);
+      }
+      return cloud_failure(response);
+    }
+  }
+  long sync_status = 0;
+  std::string sync_message;
+  cloud_sync_friends(core, state, token, sync_status, sync_message);
+  nlohmann::json& meta = meta_entry(state, session_account_id(state), target_id);
+  if (has_favorite) {
+    meta["favorite"] = favorite;
+  }
+  if (has_note) {
+    meta["note"] = note;
+  }
+  if (!save_friends_state(core, state, message)) {
+    return failure(kFriendStorageFailed, "FRIEND_STORAGE_FAILED", message);
+  }
+  return success(friend_overview_response(core, state));
 }
 
 AclResult acl_friend_invite_create(AclCore* core, const char* request_json) {
-  (void)core;
-  (void)request_json;
-  return failure(kNotImplemented, "NOT_OPEN_SOURCE", "联机服务未开源");
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error) || !reject_unknown_keys(request, {"aclId", "room"}, error)) {
+    return error;
+  }
+  std::string target_id;
+  if (!read_acl_id_argument(request, target_id, error)) {
+    return error;
+  }
+  if (!request.contains("room") || !request["room"].is_string()) {
+    return failure(kFriendRoomRequired, "FRIEND_ROOM_REQUIRED", "房间尚未准备好");
+  }
+  const std::string room = trim_ascii(request["room"].get<std::string>());
+  if (room.empty() || !valid_text_field(room, 128)) {
+    return failure(kFriendRoomRequired, "FRIEND_ROOM_REQUIRED", "房间尚未准备好");
+  }
+  nlohmann::json state;
+  std::string message;
+  if (!load_friends_state(core, state, message)) {
+    return failure(kFriendStorageFailed, "FRIEND_STORAGE_FAILED", message);
+  }
+  std::string token;
+  if (!require_cloud_session(state, token, error)) {
+    return error;
+  }
+  const std::string me = session_account_id(state);
+  if (target_id == me) {
+    return failure(kFriendSelf, "FRIEND_SELF", "不能邀请自己");
+  }
+  if (!friendship_exists(state, me, target_id)) {
+    return failure(kFriendNotFriend, "FRIEND_NOT_FRIEND", "好友不存在");
+  }
+  bool running = false;
+  const nlohmann::json activity = activity_for_account(core, state, me, running);
+  if (!running) {
+    return failure(kFriendGameNotRunning, "FRIEND_GAME_NOT_RUNNING", "请先启动游戏，再邀请好友");
+  }
+  const bool invite_bedrock = activity.value("edition", "java") == "bedrock";
+  if (invite_bedrock) {
+    std::string parsed_host;
+    std::string parsed_port;
+    if (!parse_bedrock_server_address(room, parsed_host, parsed_port)) {
+      return failure(kInvalidArgument, "INVALID_ARGUMENT", "基岩版房间地址格式不正确");
+    }
+  }
+  const nlohmann::json body = {
+      {"aclId", target_id},
+      {"room", room},
+      {"edition", invite_bedrock ? "bedrock" : "java"},
+      {"versionId", activity.value("versionId", "")},
+      {"mcVersion", activity.value("mcVersion", "")},
+      {"loader", activity.value("loader", "vanilla")},
+      {"loaderVersion", activity.value("loaderVersion", "")},
+      {"modCount", activity.value("modCount", 0)},
+  };
+  CloudResponse cloud;
+  if (!cloud_send("POST", "/api/v1/friends/invites", body, token, cloud, error)) {
+    return error;
+  }
+  if (!cloud_success(cloud)) {
+    if (cloud.status == 404) {
+      return failure(kFriendNotFriend, "FRIEND_NOT_FRIEND", cloud.message.empty() ? "好友不存在" : cloud.message);
+    }
+    return cloud_failure(cloud);
+  }
+  const std::string created_id = cloud.payload.contains("invite") && cloud.payload["invite"].is_object()
+                                     ? cloud.payload["invite"].value("id", "")
+                                     : "";
+  long sync_status = 0;
+  std::string sync_message;
+  if (!cloud_sync_friends(core, state, token, sync_status, sync_message)) {
+    return failure(kCloudUnavailable, "CLOUD_UNAVAILABLE", sync_message.empty() ? "好友邀请已发送，但同步失败，请稍后刷新" : sync_message);
+  }
+  if (!save_friends_state(core, state, message)) {
+    return failure(kFriendStorageFailed, "FRIEND_STORAGE_FAILED", message);
+  }
+  nlohmann::json response = friend_overview_response(core, state, "邀请已发送");
+  for (const auto& item : state["invites"]) {
+    if (!item.is_object()) {
+      continue;
+    }
+    const bool matches_id = !created_id.empty() && item.value("id", "") == created_id;
+    const bool matches_target = created_id.empty() && item.value("to", "") == target_id;
+    if ((matches_id || matches_target) && item.value("from", "") == me) {
+      response["invite"] = enrich_invite(state, item);
+      break;
+    }
+  }
+  return success(response);
 }
 
 AclResult acl_friend_invite_respond(AclCore* core, const char* request_json) {
-  (void)core;
-  (void)request_json;
-  return failure(kNotImplemented, "NOT_OPEN_SOURCE", "联机服务未开源");
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error) ||
+      !reject_unknown_keys(request, {"inviteId", "accept"}, error)) {
+    return error;
+  }
+  if (!request.contains("inviteId") || !request["inviteId"].is_string() || !request.contains("accept") ||
+      !request["accept"].is_boolean()) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "inviteId and accept are required");
+  }
+  const std::string invite_id = request["inviteId"].get<std::string>();
+  const bool accept = request["accept"].get<bool>();
+  nlohmann::json state;
+  std::string message;
+  if (!load_friends_state(core, state, message)) {
+    return failure(kFriendStorageFailed, "FRIEND_STORAGE_FAILED", message);
+  }
+  std::string token;
+  if (!require_cloud_session(state, token, error)) {
+    return error;
+  }
+  CloudResponse cloud;
+  if (!cloud_send("POST", "/api/v1/friends/invites/respond", {{"invite_id", invite_id}, {"accept", accept}}, token, cloud, error)) {
+    return error;
+  }
+  if (!cloud_success(cloud)) {
+    if (cloud.status == 404) {
+      return failure(kFriendInviteNotFound, "FRIEND_INVITE_NOT_FOUND",
+                     cloud.message.empty() ? "邀请已失效或已被处理" : cloud.message);
+    }
+    return cloud_failure(cloud);
+  }
+  long sync_status = 0;
+  std::string sync_message;
+  if (!cloud_sync_friends(core, state, token, sync_status, sync_message)) {
+    return failure(kCloudUnavailable, "CLOUD_UNAVAILABLE", sync_message.empty() ? "同步好友数据失败" : sync_message);
+  }
+  if (!save_friends_state(core, state, message)) {
+    return failure(kFriendStorageFailed, "FRIEND_STORAGE_FAILED", message);
+  }
+  nlohmann::json resolved;
+  if (cloud.payload.contains("resolvedInvite") && cloud.payload["resolvedInvite"].is_object()) {
+    resolved = normalize_cloud_social_entry(state, cloud.payload["resolvedInvite"]);
+  }
+  nlohmann::json response = friend_overview_response(core, state, accept ? "已接受邀请" : "已忽略邀请");
+  if (resolved.is_object()) {
+    response["resolvedInvite"] = enrich_invite(state, resolved);
+  }
+  return success(response);
 }
 
 AclResult acl_friend_invite_cancel(AclCore* core, const char* request_json) {
-  (void)core;
-  (void)request_json;
-  return failure(kNotImplemented, "NOT_OPEN_SOURCE", "联机服务未开源");
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error) || !reject_unknown_keys(request, {"inviteId"}, error)) {
+    return error;
+  }
+  if (!request.contains("inviteId") || !request["inviteId"].is_string()) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "inviteId must be a string");
+  }
+  const std::string invite_id = request["inviteId"].get<std::string>();
+  nlohmann::json state;
+  std::string message;
+  if (!load_friends_state(core, state, message)) {
+    return failure(kFriendStorageFailed, "FRIEND_STORAGE_FAILED", message);
+  }
+  std::string token;
+  if (!require_cloud_session(state, token, error)) {
+    return error;
+  }
+  CloudResponse cloud;
+  if (!cloud_send("DELETE", "/api/v1/friends/invites/" + url_encode(invite_id), nlohmann::json(), token, cloud, error)) {
+    return error;
+  }
+  if (!cloud_success(cloud)) {
+    if (cloud.status == 404) {
+      return failure(kFriendInviteNotFound, "FRIEND_INVITE_NOT_FOUND",
+                     cloud.message.empty() ? "邀请已失效或已被处理" : cloud.message);
+    }
+    return cloud_failure(cloud);
+  }
+  long sync_status = 0;
+  std::string sync_message;
+  if (!cloud_sync_friends(core, state, token, sync_status, sync_message)) {
+    return failure(kCloudUnavailable, "CLOUD_UNAVAILABLE", sync_message.empty() ? "同步好友数据失败" : sync_message);
+  }
+  if (!save_friends_state(core, state, message)) {
+    return failure(kFriendStorageFailed, "FRIEND_STORAGE_FAILED", message);
+  }
+  return success(friend_overview_response(core, state, "已取消邀请"));
 }
 
 AclResult acl_friend_join_request_create(AclCore* core, const char* request_json) {
-  (void)core;
-  (void)request_json;
-  return failure(kNotImplemented, "NOT_OPEN_SOURCE", "联机服务未开源");
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error) ||
+      !reject_unknown_keys(request, {"aclId", "edition", "versionId", "mcVersion", "loader", "loaderVersion", "modCount",
+                                     "targetPid"},
+                           error)) {
+    return error;
+  }
+  std::string target_id;
+  if (!read_acl_id_argument(request, target_id, error)) {
+    return error;
+  }
+  std::string edition = request.value("edition", "java");
+  if (!valid_edition(edition)) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "edition must be java or bedrock");
+  }
+  std::string version_id = trim_ascii(request.value("versionId", ""));
+  std::string mc_version = trim_ascii(request.value("mcVersion", version_id));
+  if (version_id.empty() || !valid_text_field(version_id, 128) || mc_version.empty() || !valid_text_field(mc_version, 64)) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "versionId and mcVersion are required");
+  }
+  std::string loader = lowercase_ascii(request.value("loader", "vanilla"));
+  if (loader != "vanilla" && loader != "fabric" && loader != "forge" && loader != "neoforge" && loader != "quilt") {
+    loader = "vanilla";
+  }
+  std::string loader_version = trim_ascii(request.value("loaderVersion", ""));
+  if (!valid_text_field(loader_version, 64)) {
+    loader_version.clear();
+  }
+  int mod_count = 0;
+  if (request.contains("modCount") && request["modCount"].is_number_integer()) {
+    mod_count = std::clamp(request["modCount"].get<int>(), 0, 1000);
+  }
+  long long target_pid = -1;
+  if (request.contains("targetPid") && request["targetPid"].is_number_integer()) {
+    target_pid = request["targetPid"].get<long long>();
+  }
+  nlohmann::json state;
+  std::string message;
+  if (!load_friends_state(core, state, message)) {
+    return failure(kFriendStorageFailed, "FRIEND_STORAGE_FAILED", message);
+  }
+  std::string token;
+  if (!require_cloud_session(state, token, error)) {
+    return error;
+  }
+  const std::string me = session_account_id(state);
+  if (target_id == me) {
+    return failure(kFriendSelf, "FRIEND_SELF", "不能加入自己的房间");
+  }
+  if (!friendship_exists(state, me, target_id)) {
+    return failure(kFriendNotFriend, "FRIEND_NOT_FRIEND", "好友不存在");
+  }
+  if (edition == "bedrock") {
+    const auto me_index = find_account_index(state, me);
+    const AccountData microsoft = load_account(core);
+    const std::string bound_id = me_index.has_value() ? state["accounts"][*me_index].value("microsoftId", "") : "";
+    const bool premium = me_index.has_value() && state["accounts"][*me_index].value("microsoftLinked", false) &&
+                         microsoft.linked && !bound_id.empty() && microsoft.id == bound_id;
+    if (!premium) {
+      return failure(kMicrosoftAuthFailed, "MICROSOFT_AUTH_FAILED", "基岩版加入需要微软账号");
+    }
+  }
+  bool target_running = false;
+  const nlohmann::json activity = activity_for_account(core, state, target_id, target_running);
+  bool matched_session = false;
+  if (activity.contains("sessions") && activity["sessions"].is_array()) {
+    for (const auto& session : activity["sessions"]) {
+      if (!session.is_object()) {
+        continue;
+      }
+      if (session.value("edition", "java") != edition || session.value("versionId", "") != version_id) {
+        continue;
+      }
+      if (target_pid > 0 && session.value("pid", static_cast<long long>(-1)) != target_pid) {
+        continue;
+      }
+      matched_session = true;
+      break;
+    }
+  }
+  if (!target_running || !matched_session) {
+    return failure(kFriendGameNotRunning, "FRIEND_GAME_NOT_RUNNING", "好友当前没有在玩这个版本");
+  }
+  const nlohmann::json body = {
+      {"aclId", target_id},
+      {"edition", edition},
+      {"versionId", version_id},
+      {"mcVersion", mc_version},
+      {"loader", loader},
+      {"loaderVersion", loader_version},
+      {"modCount", mod_count},
+  };
+  CloudResponse cloud;
+  if (!cloud_send("POST", "/api/v1/friends/join-requests", body, token, cloud, error)) {
+    return error;
+  }
+  if (!cloud_success(cloud)) {
+    if (cloud.status == 404) {
+      return failure(kFriendNotFriend, "FRIEND_NOT_FRIEND", cloud.message.empty() ? "好友不存在" : cloud.message);
+    }
+    return cloud_failure(cloud);
+  }
+  const std::string created_id = cloud.payload.contains("joinRequest") && cloud.payload["joinRequest"].is_object()
+                                     ? cloud.payload["joinRequest"].value("id", "")
+                                     : "";
+  long sync_status = 0;
+  std::string sync_message;
+  if (!cloud_sync_friends(core, state, token, sync_status, sync_message)) {
+    return failure(kCloudUnavailable, "CLOUD_UNAVAILABLE", sync_message.empty() ? "加入申请已发送，但同步失败，请稍后刷新" : sync_message);
+  }
+  if (!save_friends_state(core, state, message)) {
+    return failure(kFriendStorageFailed, "FRIEND_STORAGE_FAILED", message);
+  }
+  nlohmann::json response = friend_overview_response(core, state, "加入申请已发送");
+  for (const auto& item : state["joinRequests"]) {
+    if (!item.is_object()) {
+      continue;
+    }
+    if (!created_id.empty() && item.value("id", "") == created_id) {
+      response["joinRequest"] = enrich_join_request(state, item);
+      break;
+    }
+  }
+  return success(response);
 }
 
 AclResult acl_friend_join_request_respond(AclCore* core, const char* request_json) {
-  (void)core;
-  (void)request_json;
-  return failure(kNotImplemented, "NOT_OPEN_SOURCE", "联机服务未开源");
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error) ||
+      !reject_unknown_keys(request, {"requestId", "accept", "room"}, error)) {
+    return error;
+  }
+  if (!request.contains("requestId") || !request["requestId"].is_string() || !request.contains("accept") ||
+      !request["accept"].is_boolean()) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "requestId and accept are required");
+  }
+  const std::string request_id = request["requestId"].get<std::string>();
+  const bool accept = request["accept"].get<bool>();
+  std::string room = trim_ascii(request.value("room", ""));
+  if (accept && (room.empty() || !valid_text_field(room, 128))) {
+    return failure(kFriendRoomRequired, "FRIEND_ROOM_REQUIRED", "房间尚未准备好");
+  }
+  if (!accept) {
+    room.clear();
+  }
+  nlohmann::json state;
+  std::string message;
+  if (!load_friends_state(core, state, message)) {
+    return failure(kFriendStorageFailed, "FRIEND_STORAGE_FAILED", message);
+  }
+  bool request_is_bedrock = false;
+  for (const auto& entry : state.value("joinRequests", nlohmann::json::array())) {
+    if (entry.is_object() && entry.value("id", "") == request_id) {
+      request_is_bedrock = entry.value("edition", "java") == "bedrock";
+      break;
+    }
+  }
+  if (accept && request_is_bedrock) {
+    std::string parsed_host;
+    std::string parsed_port;
+    if (!parse_bedrock_server_address(room, parsed_host, parsed_port)) {
+      return failure(kInvalidArgument, "INVALID_ARGUMENT", "基岩版房间地址格式不正确");
+    }
+  }
+  std::string token;
+  if (!require_cloud_session(state, token, error)) {
+    return error;
+  }
+  CloudResponse cloud;
+  if (!cloud_send("POST", "/api/v1/friends/join-requests/respond",
+                  {{"request_id", request_id}, {"accept", accept}, {"room", room}}, token, cloud, error)) {
+    return error;
+  }
+  if (!cloud_success(cloud)) {
+    if (cloud.status == 404) {
+      return failure(kFriendJoinRequestNotFound, "FRIEND_JOIN_REQUEST_NOT_FOUND",
+                     cloud.message.empty() ? "加入申请不存在或已处理" : cloud.message);
+    }
+    return cloud_failure(cloud);
+  }
+  long sync_status = 0;
+  std::string sync_message;
+  if (!cloud_sync_friends(core, state, token, sync_status, sync_message)) {
+    return failure(kCloudUnavailable, "CLOUD_UNAVAILABLE", sync_message.empty() ? "同步好友数据失败" : sync_message);
+  }
+  if (!save_friends_state(core, state, message)) {
+    return failure(kFriendStorageFailed, "FRIEND_STORAGE_FAILED", message);
+  }
+  nlohmann::json resolved;
+  if (cloud.payload.contains("resolvedJoinRequest") && cloud.payload["resolvedJoinRequest"].is_object()) {
+    resolved = normalize_cloud_social_entry(state, cloud.payload["resolvedJoinRequest"]);
+  }
+  nlohmann::json response = friend_overview_response(core, state, accept ? "已同意加入申请" : "已拒绝加入申请");
+  if (resolved.is_object()) {
+    response["resolvedJoinRequest"] = enrich_join_request(state, resolved);
+  }
+  return success(response);
 }
 
 AclResult acl_friend_join_request_cancel(AclCore* core, const char* request_json) {
-  (void)core;
-  (void)request_json;
-  return failure(kNotImplemented, "NOT_OPEN_SOURCE", "联机服务未开源");
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error) || !reject_unknown_keys(request, {"requestId"}, error)) {
+    return error;
+  }
+  if (!request.contains("requestId") || !request["requestId"].is_string() ||
+      request["requestId"].get<std::string>().empty()) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "requestId is required");
+  }
+  const std::string request_id = request["requestId"].get<std::string>();
+  nlohmann::json state;
+  std::string message;
+  if (!load_friends_state(core, state, message)) {
+    return failure(kFriendStorageFailed, "FRIEND_STORAGE_FAILED", message);
+  }
+  std::string token;
+  if (!require_cloud_session(state, token, error)) {
+    return error;
+  }
+  CloudResponse cloud;
+  if (!cloud_send("DELETE", "/api/v1/friends/join-requests/" + url_encode(request_id), nlohmann::json(), token, cloud, error)) {
+    return error;
+  }
+  if (!cloud_success(cloud)) {
+    if (cloud.status == 404) {
+      return failure(kFriendJoinRequestNotFound, "FRIEND_JOIN_REQUEST_NOT_FOUND",
+                     cloud.message.empty() ? "加入申请不存在或已处理" : cloud.message);
+    }
+    return cloud_failure(cloud);
+  }
+  long sync_status = 0;
+  std::string sync_message;
+  if (!cloud_sync_friends(core, state, token, sync_status, sync_message)) {
+    return failure(kCloudUnavailable, "CLOUD_UNAVAILABLE", sync_message.empty() ? "同步好友数据失败" : sync_message);
+  }
+  if (!save_friends_state(core, state, message)) {
+    return failure(kFriendStorageFailed, "FRIEND_STORAGE_FAILED", message);
+  }
+  return success(friend_overview_response(core, state, "已取消加入申请"));
 }
 
 AclResult acl_resource_search(AclCore* core, const char* request_json) {
@@ -25601,6 +36862,538 @@ bool web_fetch_host_allowed(const std::string& url, std::string& host_out) {
   }
   return false;
 }
+
+
+std::string sanitize_imported_version_name(const std::string& raw, const std::string& fallback) {
+  std::string out;
+  for (unsigned char ch : raw) {
+    if (ch < 0x20 || ch == '<' || ch == '>' || ch == ':' || ch == '"' || ch == '/' || ch == '\\' || ch == '|' ||
+        ch == '?' || ch == '*') {
+      continue;
+    }
+    out.push_back(static_cast<char>(ch));
+  }
+  out = trim_ascii(out);
+  while (!out.empty() && (out.back() == '.' || out.back() == ' ')) out.pop_back();
+  if (out.empty()) out = fallback;
+  if (out.size() > 96) {
+    std::size_t cut = 96;
+    while (cut > 0 && (static_cast<unsigned char>(out[cut]) & 0xC0) == 0x80) --cut;
+    out.resize(cut);
+    out = trim_ascii(out);
+  }
+  if (out.empty() || out == "." || out == "..") out = "imported-version";
+  return out;
+}
+
+bool copy_import_tree(const fs::path& source, const fs::path& target, bool overwrite, std::string& error_message) {
+  std::error_code ec;
+  if (fs::is_regular_file(source, ec)) {
+    fs::create_directories(target.parent_path(), ec);
+    if (ec) { error_message = "无法创建目标目录"; return false; }
+    fs::copy_file(source, target, overwrite ? fs::copy_options::overwrite_existing : fs::copy_options::none, ec);
+    if (ec && overwrite) {
+      ec.clear();
+      fs::copy_file(source, target, fs::copy_options::overwrite_existing, ec);
+    }
+    if (ec) { error_message = "复制文件失败：" + path_utf8(source.filename()); return false; }
+    return true;
+  }
+  fs::create_directories(target, ec);
+  if (ec) { error_message = "无法创建目标目录"; return false; }
+  for (const auto& entry : fs::recursive_directory_iterator(source, fs::directory_options::skip_permission_denied, ec)) {
+    if (ec) break;
+    const fs::path relative = entry.path().lexically_relative(source);
+    if (relative.empty()) continue;
+    const fs::path destination = target / relative;
+    std::error_code entry_ec;
+    if (entry.is_directory(entry_ec)) {
+      fs::create_directories(destination, entry_ec);
+    } else if (entry.is_regular_file(entry_ec)) {
+      fs::create_directories(destination.parent_path(), entry_ec);
+      fs::copy_file(entry.path(), destination, fs::copy_options::overwrite_existing, entry_ec);
+    }
+    if (entry_ec) {
+      error_message = "复制文件失败：" + path_utf8(relative);
+      return false;
+    }
+  }
+  return true;
+}
+
+bool extract_import_archive(const fs::path& archive, const fs::path& target_dir, std::string& error_message) {
+  std::error_code ec;
+  fs::create_directories(target_dir, ec);
+  if (ec) { error_message = "无法创建解压目录"; return false; }
+#ifdef _WIN32
+  const std::string command = "tar -xf " + shell_quote_double(path_utf8(archive)) + " -C " + shell_quote_double(path_utf8(target_dir)) + " >NUL 2>NUL";
+#else
+  const std::string command = "unzip -qo " + shell_quote_single(path_utf8(archive)) + " -d " + shell_quote_single(path_utf8(target_dir)) + " >/dev/null 2>&1";
+#endif
+  if (run_shell_command(command) != 0) {
+    error_message = "无法解压整合包，文件可能已损坏或格式不受支持";
+    return false;
+  }
+  return true;
+}
+
+AclResult acl_version_import_game(AclCore* core, const char* request_json) {
+  if (core == nullptr) {
+    return failure(kNotInitialized, "NOT_INITIALIZED", "core is not initialized");
+  }
+  nlohmann::json request;
+  AclResult error{};
+  if (!parse_object(request_json, request, error) || !reject_unknown_keys(request, {"path", "name"}, error)) {
+    return error;
+  }
+  const std::string source_path = trim_ascii(request.value("path", ""));
+  if (source_path.empty()) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "请选择要导入的游戏文件夹或整合包");
+  }
+  const fs::path source = path_from_utf8(source_path);
+  std::error_code ec;
+  if (!fs::exists(source, ec)) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "选择的文件或文件夹不存在");
+  }
+  const std::string requested_name = trim_ascii(request.value("name", ""));
+  if (!begin_global_download_task()) {
+    return failure(kInstallBusy, "INSTALL_BUSY", "当前已有下载任务进行中，请等待完成或取消后再试");
+  }
+  GlobalDownloadTaskGuard import_guard;
+  const fs::path java_versions = java_dir(core) / "versions";
+  const fs::path bedrock_versions = bedrock_dir(core) / "versions";
+  fs::create_directories(java_versions, ec);
+  fs::create_directories(bedrock_versions, ec);
+  auto unique_name = [&](const fs::path& parent, const std::string& desired) {
+    std::string base = sanitize_imported_version_name(desired, "imported-version");
+    std::string candidate = base;
+    for (int suffix = 2; suffix < 1000; ++suffix) {
+      std::error_code exists_ec;
+      if (!fs::exists(parent / candidate, exists_ec)) return candidate;
+      candidate = base + "-" + std::to_string(suffix);
+    }
+    return base + "-" + std::to_string(static_cast<long long>(std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count()));
+  };
+  auto find_java_metadata = [](const fs::path& dir, const std::string& folder, nlohmann::json& parsed,
+                               fs::path& json_path, std::string& metadata_id) -> bool {
+    std::error_code meta_ec;
+    std::vector<fs::path> candidates;
+    const fs::path exact = dir / (folder + ".json");
+    if (fs::is_regular_file(exact, meta_ec)) candidates.push_back(exact);
+    for (const auto& entry : fs::directory_iterator(dir, meta_ec)) {
+      if (!entry.is_regular_file(meta_ec) || entry.path().extension() != ".json") continue;
+      if (entry.path() == exact) continue;
+      candidates.push_back(entry.path());
+    }
+    for (const auto& candidate : candidates) {
+      std::ifstream input(candidate, std::ios::binary);
+      nlohmann::json doc = nlohmann::json::parse(input, nullptr, false);
+      if (doc.is_discarded() || !doc.is_object()) continue;
+      const bool looks_like_version = doc.contains("mainClass") || doc.contains("inheritsFrom") ||
+                                      (doc.contains("id") && doc.contains("libraries"));
+      if (!looks_like_version) continue;
+      parsed = std::move(doc);
+      json_path = candidate;
+      metadata_id = parsed.value("id", folder);
+      return true;
+    }
+    return false;
+  };
+  auto import_java_folder = [&](const fs::path& src_dir, const std::string& desired_name, std::string& new_id,
+                                std::string& failure_text) -> bool {
+    nlohmann::json doc;
+    fs::path json_path;
+    std::string metadata_id;
+    if (!find_java_metadata(src_dir, path_utf8(src_dir.filename()), doc, json_path, metadata_id)) {
+      failure_text = "文件夹里没有找到 Java 版版本 JSON";
+      return false;
+    }
+    const std::string parent_id = doc.contains("inheritsFrom") && doc["inheritsFrom"].is_string()
+                                      ? trim_ascii(doc["inheritsFrom"].get<std::string>())
+                                      : std::string();
+    if (!parent_id.empty()) {
+      std::error_code parent_ec;
+      const fs::path parent_json = java_versions / parent_id / (parent_id + ".json");
+      if (!fs::is_regular_file(parent_json, parent_ec)) {
+        failure_text = "缺少父版本 " + parent_id + "，请先安装它，或把完整的 .minecraft 文件夹一起导入";
+        return false;
+      }
+    } else {
+      bool has_client_download = false;
+      if (doc.contains("downloads") && doc["downloads"].is_object() && doc["downloads"].contains("client") &&
+          doc["downloads"]["client"].is_object()) {
+        const auto& client_dl = doc["downloads"]["client"];
+        const std::string url = client_dl.value("url", "");
+        const std::string sha1 = client_dl.value("sha1", "");
+        has_client_download = !url.empty() && url.rfind("http", 0) == 0 && !sha1.empty();
+      }
+      bool jar_ok = false;
+      std::vector<fs::path> jar_candidates;
+      const fs::path metadata_jar = src_dir / (metadata_id + ".jar");
+      jar_candidates.push_back(metadata_jar);
+      if (doc.contains("jar") && doc["jar"].is_string() && !doc["jar"].get<std::string>().empty()) {
+        jar_candidates.push_back(src_dir / (doc["jar"].get<std::string>() + ".jar"));
+      }
+      const fs::path folder_name_jar = src_dir / (path_utf8(src_dir.filename()) + ".jar");
+      jar_candidates.push_back(folder_name_jar);
+      for (const auto& jar_path : jar_candidates) {
+        std::error_code jar_ec;
+        if (!fs::is_regular_file(jar_path, jar_ec)) continue;
+        if (fs::file_size(jar_path, jar_ec) < 1024) continue;
+        std::ifstream jar_in(jar_path, std::ios::binary);
+        unsigned char magic[4] = {0, 0, 0, 0};
+        jar_in.read(reinterpret_cast<char*>(magic), 4);
+        if (jar_in.gcount() == 4 && magic[0] == 'P' && magic[1] == 'K') {
+          jar_ok = true;
+          break;
+        }
+      }
+      if (!has_client_download && !jar_ok) {
+        failure_text = "文件夹不完整，缺少可启动的游戏核心（没有有效的版本 jar 或客户端下载信息）";
+        return false;
+      }
+    }
+    new_id = unique_name(java_versions, desired_name);
+    const fs::path target_dir = java_versions / new_id;
+    if (!copy_import_tree(src_dir, target_dir, true, failure_text)) {
+      std::error_code clean_ec;
+      fs::remove_all(target_dir, clean_ec);
+      return false;
+    }
+    doc["id"] = new_id;
+    if (doc.contains("jar") && doc["jar"].is_string() && doc["jar"].get<std::string>() == metadata_id) {
+      doc["jar"] = new_id;
+    }
+    std::error_code file_ec;
+    if (!metadata_id.empty() && metadata_id != new_id) {
+      const fs::path old_json = target_dir / (metadata_id + ".json");
+      fs::remove(old_json, file_ec);
+      file_ec.clear();
+      const fs::path old_jar = target_dir / (metadata_id + ".jar");
+      if (fs::is_regular_file(old_jar, file_ec)) {
+        fs::rename(old_jar, target_dir / (new_id + ".jar"), file_ec);
+        if (file_ec) {
+          file_ec.clear();
+          fs::copy_file(old_jar, target_dir / (new_id + ".jar"), fs::copy_options::overwrite_existing, file_ec);
+          fs::remove(old_jar, file_ec);
+        }
+      }
+    }
+    if (json_path.filename() != fs::path(new_id + ".json")) {
+      fs::remove(target_dir / json_path.filename(), file_ec);
+    }
+    std::string write_error;
+    if (!write_text_atomic(target_dir / (new_id + ".json"), doc.dump(2) + "\n", write_error)) {
+      failure_text = "写入版本信息失败";
+      std::error_code clean_ec;
+      fs::remove_all(target_dir, clean_ec);
+      return false;
+    }
+    return true;
+  };
+  auto is_bedrock_folder = [](const fs::path& dir) {
+    std::error_code bed_ec;
+    return fs::is_regular_file(dir / "Minecraft.Windows.exe", bed_ec) ||
+           fs::is_regular_file(dir / "AppxManifest.xml", bed_ec) ||
+           fs::is_regular_file(dir / "MicrosoftGame.Config", bed_ec) ||
+           fs::is_regular_file(dir / "game" / "Minecraft.Windows.exe", bed_ec) ||
+           fs::is_regular_file(dir / "game" / "AppxManifest.xml", bed_ec) ||
+           fs::is_regular_file(dir / "game" / "MicrosoftGame.Config", bed_ec);
+  };
+  auto import_bedrock_folder = [&](const fs::path& src_dir, const std::string& desired_name, std::string& new_id,
+                                   std::string& failure_text) -> bool {
+    new_id = unique_name(bedrock_versions, desired_name);
+    const fs::path target_dir = bedrock_versions / new_id;
+    if (!copy_import_tree(src_dir, target_dir, true, failure_text)) {
+      std::error_code clean_ec;
+      fs::remove_all(target_dir, clean_ec);
+      return false;
+    }
+    nlohmann::json metadata = {
+        {"id", new_id},
+        {"type", "release"},
+        {"releaseTime", ""},
+        {"runtimeManaged", false},
+        {"directInstall", false},
+        {"imported", true},
+        {"sourceFolder", path_utf8(src_dir.filename())},
+    };
+    std::string write_error;
+    if (!write_text_atomic(target_dir / "version.json", metadata.dump(2) + "\n", write_error)) {
+      failure_text = "写入基岩版版本信息失败";
+      std::error_code clean_ec;
+      fs::remove_all(target_dir, clean_ec);
+      return false;
+    }
+    return true;
+  };
+  auto finish_result = [&](const std::string& edition, const std::string& kind, const nlohmann::json& ids,
+                           const std::string& message, const nlohmann::json& warnings) {
+    return success({
+        {"edition", edition},
+        {"kind", kind},
+        {"id", ids.empty() ? std::string() : ids[0].get<std::string>()},
+        {"ids", ids},
+        {"message", message},
+        {"warnings", warnings},
+    });
+  };
+
+  if (fs::is_directory(source, ec)) {
+    if (is_bedrock_folder(source)) {
+      std::string new_id, fail;
+      const std::string desired = requested_name.empty() ? path_utf8(source.filename()) : requested_name;
+      if (!import_bedrock_folder(source, desired, new_id, fail)) {
+        return failure(kDownloadFailed, "IMPORT_FAILED", fail);
+      }
+      return finish_result("bedrock", "bedrock", nlohmann::json::array({new_id}),
+                           "已导入基岩版 " + new_id + "，可在版本管理里启动或改名", nlohmann::json::array());
+    }
+    const fs::path nested_versions = source / "versions";
+    if (fs::is_directory(nested_versions, ec)) {
+      std::vector<fs::path> candidates;
+      for (const auto& entry : fs::directory_iterator(nested_versions, ec)) {
+        if (entry.is_directory(ec)) candidates.push_back(entry.path());
+      }
+      nlohmann::json ids = nlohmann::json::array();
+      nlohmann::json warnings = nlohmann::json::array();
+      for (const auto& candidate : candidates) {
+        nlohmann::json doc;
+        fs::path json_path;
+        std::string metadata_id;
+        if (!find_java_metadata(candidate, path_utf8(candidate.filename()), doc, json_path, metadata_id)) continue;
+        if (requested_name.size() > 0 && candidates.size() == 1) {
+          std::string new_id, fail;
+          if (import_java_folder(candidate, requested_name, new_id, fail)) ids.push_back(new_id);
+          else warnings.push_back(fail);
+        } else {
+          std::string new_id, fail;
+          if (import_java_folder(candidate, path_utf8(candidate.filename()), new_id, fail)) ids.push_back(new_id);
+          else warnings.push_back(fail);
+        }
+      }
+      if (ids.empty()) {
+        return failure(kDownloadFailed, "IMPORT_FAILED", "这个目录里没有可导入的 Java 或基岩版游戏");
+      }
+      return finish_result("java", "java", ids, "已导入 " + std::to_string(ids.size()) + " 个 Java 版版本", warnings);
+    }
+    std::string new_id, fail;
+    const std::string desired = requested_name.empty() ? path_utf8(source.filename()) : requested_name;
+    if (import_java_folder(source, desired, new_id, fail)) {
+      return finish_result("java", "java", nlohmann::json::array({new_id}), "已导入 Java 版 " + new_id, nlohmann::json::array());
+    }
+    return failure(kDownloadFailed, "IMPORT_FAILED",
+                   fail.empty() ? "没有识别到可导入的游戏文件。请选择 Java 版版本文件夹、.minecraft 根目录、基岩版游戏文件夹或整合包压缩包" : fail);
+  }
+
+  if (!fs::is_regular_file(source, ec)) {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "请选择游戏文件夹或整合包压缩包");
+  }
+  const std::string extension = lowercase_ascii(path_utf8(source.extension()));
+  if (extension != ".zip" && extension != ".mrpack" && extension != ".aclpack") {
+    return failure(kInvalidArgument, "INVALID_ARGUMENT", "仅支持 .zip、.mrpack 整合包，或选择游戏文件夹导入");
+  }
+  const auto stamp = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+  const fs::path extract_dir = acl_dir(core) / "cache" / ("acl-import-" + std::to_string(stamp));
+  struct ImportTempGuard {
+    fs::path dir;
+    ~ImportTempGuard() { std::error_code ec; fs::remove_all(dir, ec); }
+  } temp_guard{extract_dir};
+  std::string extract_error;
+  if (!extract_import_archive(source, extract_dir, extract_error)) {
+    return failure(kDownloadFailed, "ARCHIVE_INVALID", extract_error);
+  }
+  // Some zip files wrap everything in one top-level folder.
+  fs::path pack_root = extract_dir;
+  {
+    std::error_code scan_ec;
+    int child_count = 0;
+    fs::path only_child;
+    for (const auto& entry : fs::directory_iterator(extract_dir, scan_ec)) {
+      ++child_count;
+      only_child = entry.path();
+    }
+    if (child_count == 1 && fs::is_directory(only_child, scan_ec) &&
+        !fs::exists(extract_dir / "manifest.json", scan_ec) && !fs::exists(extract_dir / "modrinth.index.json", scan_ec)) {
+      pack_root = only_child;
+    }
+  }
+  std::string pack_edition = "java";
+  std::string pack_kind = "modpack";
+  std::string mc_version;
+  std::string loader = "vanilla";
+  std::string loader_version;
+  std::string preferred_installed_id;
+  std::string pack_name = path_utf8(source.stem());
+  std::string overrides_rel = "overrides";
+  nlohmann::json external_files = nlohmann::json::array();
+  bool cf_manifest = false;
+  const fs::path mr_index_path = pack_root / "modrinth.index.json";
+  const fs::path manifest_path = pack_root / "manifest.json";
+  if (fs::is_regular_file(mr_index_path, ec)) {
+    std::ifstream input(mr_index_path, std::ios::binary);
+    nlohmann::json index = nlohmann::json::parse(input, nullptr, false);
+    if (index.is_discarded() || !index.is_object()) return failure(kInvalidArgument, "ARCHIVE_INVALID", "整合包索引损坏");
+    const nlohmann::json deps = index.contains("dependencies") && index["dependencies"].is_object() ? index["dependencies"] : nlohmann::json::object();
+    mc_version = deps.value("minecraft", "");
+    if (deps.contains("neoforge")) { loader = "neoforge"; loader_version = deps.value("neoforge", ""); }
+    else if (deps.contains("forge")) { loader = "forge"; loader_version = deps.value("forge", ""); }
+    else if (deps.contains("fabric-loader")) { loader = "fabric"; loader_version = deps.value("fabric-loader", ""); }
+    else if (deps.contains("quilt-loader")) { loader = "quilt"; loader_version = deps.value("quilt-loader", ""); }
+    pack_name = index.value("name", pack_name);
+    if (index.contains("files") && index["files"].is_array()) {
+      for (const auto& file : index["files"]) {
+        if (!file.is_object()) continue;
+        bool skip = false;
+        if (file.contains("env") && file["env"].is_object() && file["env"].value("client", "") == "unsupported") skip = true;
+        if (skip) continue;
+        const std::string rel = file.value("path", "");
+        if (rel.empty() || !safe_relative_path(rel) || rel.find("..") != std::string::npos) continue;
+        nlohmann::json urls = file.contains("downloads") && file["downloads"].is_array() ? file["downloads"] : nlohmann::json::array();
+        if (urls.empty() || !urls[0].is_string()) continue;
+        std::string sha1;
+        if (file.contains("hashes") && file["hashes"].is_object()) sha1 = lowercase_ascii(file["hashes"].value("sha1", ""));
+        external_files.push_back({{"path", rel}, {"url", urls[0].get<std::string>()}, {"sha1", sha1}});
+      }
+    }
+  } else if (fs::is_regular_file(manifest_path, ec)) {
+    std::ifstream input(manifest_path, std::ios::binary);
+    nlohmann::json manifest = nlohmann::json::parse(input, nullptr, false);
+    if (manifest.is_discarded() || !manifest.is_object()) return failure(kInvalidArgument, "ARCHIVE_INVALID", "整合包清单损坏");
+    const std::string format = manifest.value("format", manifest.value("manifestType", ""));
+    if (format == "acl-modpack") {
+      mc_version = manifest.value("mcVersion", "");
+      loader = lowercase_ascii(manifest.value("loader", "vanilla"));
+      if (loader.empty()) loader = "vanilla";
+      loader_version = manifest.value("loaderVersion", "");
+      preferred_installed_id = manifest.value("version", "");
+      pack_name = manifest.value("name", pack_name);
+    } else if (manifest.contains("minecraft") && manifest["minecraft"].is_object()) {
+      cf_manifest = true;
+      const nlohmann::json mc = manifest["minecraft"];
+      mc_version = mc.value("version", "");
+      overrides_rel = manifest.value("overrides", "overrides");
+      pack_name = manifest.value("name", pack_name);
+      if (mc.contains("modLoaders") && mc["modLoaders"].is_array() && !mc["modLoaders"].empty() && mc["modLoaders"][0].is_object()) {
+        const std::string raw = mc["modLoaders"][0].value("id", "");
+        const std::size_t dash = raw.find('-');
+        const std::string prefix = lowercase_ascii(dash == std::string::npos ? raw : raw.substr(0, dash));
+        loader_version = dash == std::string::npos ? "" : raw.substr(dash + 1);
+        if (prefix.rfind("neoforge", 0) == 0) loader = "neoforge";
+        else if (prefix.rfind("forge", 0) == 0) loader = "forge";
+        else if (prefix.rfind("fabric", 0) == 0) loader = "fabric";
+        else if (prefix.rfind("quilt", 0) == 0) loader = "quilt";
+      }
+    } else {
+      return failure(kInvalidArgument, "ARCHIVE_INVALID", "这个压缩包不是受支持的整合包格式");
+    }
+  } else {
+    return failure(kInvalidArgument, "ARCHIVE_INVALID", "压缩包里没有找到 manifest.json 或 modrinth.index.json");
+  }
+  const fs::path override_dir = pack_root / overrides_rel;
+  if (mc_version.empty()) {
+    return failure(kInvalidArgument, "ARCHIVE_INVALID", "整合包清单缺少 Minecraft 版本信息");
+  }
+  // Find an installed version that can act as the launch profile for this pack.
+  const nlohmann::json installed = scan_java_versions(core);
+  std::string base_id;
+  auto loader_matches = [&](const nlohmann::json& item) {
+    std::string item_loader = lowercase_ascii(item.value("loader", "vanilla"));
+    if (item_loader.empty()) item_loader = "vanilla";
+    return item_loader == loader;
+  };
+  for (const auto& item : installed) {
+    if (!item.is_object()) continue;
+    if (!preferred_installed_id.empty() && item.value("id", "") == preferred_installed_id) {
+      base_id = preferred_installed_id;
+      break;
+    }
+  }
+  if (base_id.empty() && loader == "vanilla") {
+    for (const auto& item : installed) {
+      if (item.is_object() && item.value("id", "") == mc_version) { base_id = mc_version; break; }
+    }
+  }
+  if (base_id.empty()) {
+    for (const auto& item : installed) {
+      if (!item.is_object()) continue;
+      if (item.value("mcVersion", "") != mc_version || !loader_matches(item)) continue;
+      base_id = item.value("id", "");
+      if (!loader_version.empty() && item.value("loaderVersion", "") == loader_version) break;
+    }
+  }
+  if (base_id.empty()) {
+    std::string needed = "Java " + mc_version;
+    if (loader != "vanilla") needed += " + " + loader_title_name(loader) + (loader_version.empty() ? "" : " " + loader_version);
+    return failure(kVersionNotFound, "BASE_VERSION_REQUIRED",
+                   "导入整合包前需要先安装对应的基础版本：" + needed + "。安装完成后再次导入即可");
+  }
+  const std::string desired_name = requested_name.empty() ? pack_name : requested_name;
+  const std::string new_id = unique_name(java_versions, desired_name);
+  const fs::path target_dir = java_versions / new_id;
+  const fs::path base_dir = java_dir(core) / "versions" / base_id;
+  fs::create_directories(target_dir, ec);
+  std::string write_error;
+  nlohmann::json base_doc;
+  fs::path base_json_path;
+  std::string base_meta_id;
+  if (!find_java_metadata(base_dir, base_id, base_doc, base_json_path, base_meta_id)) {
+    fs::remove_all(target_dir, ec);
+    return failure(kVersionNotFound, "VERSION_NOT_FOUND", "已安装的基础版本缺少版本 JSON，无法创建整合包版本");
+  }
+  std::error_code copy_ec;
+  fs::copy_file(base_json_path, target_dir / (new_id + ".json"), fs::copy_options::overwrite_existing, copy_ec);
+  if (copy_ec) {
+    fs::remove_all(target_dir, ec);
+    return failure(kInternalError, "INTERNAL_ERROR", "无法复制基础版本信息");
+  }
+  const fs::path base_jar = base_dir / (base_meta_id + ".jar");
+  if (fs::is_regular_file(base_jar, copy_ec)) {
+    fs::copy_file(base_jar, target_dir / (new_id + ".jar"), fs::copy_options::overwrite_existing, copy_ec);
+  }
+  base_doc["id"] = new_id;
+  if (base_doc.contains("jar") && base_doc["jar"].is_string() && base_doc["jar"].get<std::string>() == base_meta_id) {
+    base_doc["jar"] = new_id;
+  }
+  if (!write_text_atomic(target_dir / (new_id + ".json"), base_doc.dump(2) + "\n", write_error)) {
+    fs::remove_all(target_dir, ec);
+    return failure(kInternalError, "INTERNAL_ERROR", "无法写入整合包版本信息");
+  }
+  std::string overlay_error;
+  if (fs::is_directory(override_dir, ec) && !copy_import_tree(override_dir, target_dir, true, overlay_error)) {
+    fs::remove_all(target_dir, ec);
+    return failure(kDownloadFailed, "IMPORT_FAILED", overlay_error);
+  }
+  if (!external_files.empty()) {
+    std::vector<BatchTask> tasks;
+    for (const auto& file : external_files) {
+      BatchTask task;
+      task.target = path_utf8(target_dir / path_from_utf8(file.value("path", "")));
+      task.url = file.value("url", "");
+      task.sha1 = file.value("sha1", "");
+      task.size = 0;
+      if (valid_url(task.url)) tasks.push_back(std::move(task));
+    }
+    if (!tasks.empty()) {
+      std::string download_error;
+      if (!run_batch_downloads(tasks, acl_dir(core) / "cache" / "curl", download_error, 16, {}, 0, nullptr, nullptr)) {
+        fs::remove_all(target_dir, ec);
+        return failure(kDownloadFailed, "DOWNLOAD_FAILED", "下载整合包模组文件失败：" + download_error);
+      }
+    }
+  }
+  nlohmann::json warnings = nlohmann::json::array();
+  if (cf_manifest) {
+    warnings.push_back("已导入配置与覆盖文件；CurseForge 模组列表需要 CurseForge API 才能自动下载，请按 modlist 补充模组文件");
+  }
+  {
+    nlohmann::json meta_req = {{"edition", "java"}, {"id", new_id}, {"category", "整合包"}, {"icon", "box_24_regular"}};
+    (void)acl_version_meta_update(core, meta_req.dump().c_str());
+  }
+  return finish_result(pack_edition, pack_kind, nlohmann::json::array({new_id}),
+                       cf_manifest ? ("已导入整合包 " + new_id + "（配置与覆盖文件）") : ("已导入整合包 " + new_id), warnings);
+}
+
 
 AclResult acl_web_fetch(AclCore* core, const char* request_json) {
   (void)core;

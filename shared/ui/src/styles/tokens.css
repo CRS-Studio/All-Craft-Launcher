@@ -34,7 +34,7 @@
   --danger-soft: #f9e9e7;
   --shadow: rgba(0, 0, 0, 0.14);
   --shadow-soft: rgba(0, 0, 0, 0.06);
-  --nav-surface: rgba(255, 255, 255, 0.95);
+  --nav-surface: rgba(255, 255, 255, 0.78);
   --window-control-hover: rgba(0, 0, 0, 0.06);
   --focus-ring: #1a1a1a;
   --segmented-bg: #eeeeee;
@@ -67,7 +67,7 @@
   --danger-soft: #f8e2df;
   --shadow: rgba(65, 32, 28, 0.14);
   --shadow-soft: rgba(65, 32, 28, 0.06);
-  --nav-surface: rgba(255, 252, 250, 0.94);
+  --nav-surface: rgba(255, 252, 250, 0.78);
   --window-control-hover: rgba(42, 27, 25, 0.07);
   --focus-ring: #a34f48;
   --segmented-bg: #efe2df;
@@ -100,7 +100,7 @@
   --danger-soft: #f6e2dc;
   --shadow: rgba(60, 42, 16, 0.14);
   --shadow-soft: rgba(60, 42, 16, 0.06);
-  --nav-surface: rgba(255, 252, 245, 0.94);
+  --nav-surface: rgba(255, 252, 245, 0.78);
   --window-control-hover: rgba(42, 33, 16, 0.07);
   --focus-ring: #9d641d;
   --segmented-bg: #eee4d1;
@@ -133,7 +133,7 @@
   --danger-soft: rgba(239, 139, 131, 0.14);
   --shadow: rgba(0, 0, 0, 0.42);
   --shadow-soft: rgba(0, 0, 0, 0.24);
-  --nav-surface: rgba(36, 44, 39, 0.94);
+  --nav-surface: rgba(36, 44, 39, 0.78);
   --window-control-hover: rgba(241, 246, 241, 0.09);
   --focus-ring: #a8e2b6;
   --segmented-bg: #2d3732;
@@ -166,7 +166,7 @@
   --danger-soft: #f7e3e0;
   --shadow: rgba(20, 52, 30, 0.14);
   --shadow-soft: rgba(20, 52, 30, 0.06);
-  --nav-surface: rgba(249, 253, 250, 0.94);
+  --nav-surface: rgba(249, 253, 250, 0.78);
   --window-control-hover: rgba(18, 35, 25, 0.07);
   --focus-ring: #33754a;
   --segmented-bg: #dfece2;
@@ -199,7 +199,7 @@
   --danger-soft: #f7e2e8;
   --shadow: rgba(40, 28, 68, 0.14);
   --shadow-soft: rgba(40, 28, 68, 0.07);
-  --nav-surface: rgba(252, 249, 255, 0.94);
+  --nav-surface: rgba(252, 249, 255, 0.78);
   --window-control-hover: rgba(35, 26, 53, 0.07);
   --focus-ring: #64509c;
   --segmented-bg: #e8e0f3;
@@ -232,7 +232,7 @@
   --danger-soft: #f7e2e2;
   --shadow: rgba(18, 50, 74, 0.14);
   --shadow-soft: rgba(18, 50, 74, 0.07);
-  --nav-surface: rgba(249, 252, 255, 0.94);
+  --nav-surface: rgba(249, 252, 255, 0.78);
   --window-control-hover: rgba(18, 35, 48, 0.07);
   --focus-ring: #2f6f9d;
   --segmented-bg: #dceaf4;

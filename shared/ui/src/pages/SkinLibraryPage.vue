@@ -214,23 +214,48 @@ const activeTab = ref<BrowserTab>('library')
 const libraryMode = ref<LibraryMode>('recommend')
 const mineScope = ref<MineScope>('microsoft')
 const mineEdition = ref<MineEdition>('java')
-const bedrockSkinPacks = computed(() => (client.bedrockAddons.value.packs ?? []).filter((pack) => pack.kind === 'skin'))
-const bedrockSkinLoading = client.bedrockAddonsLoading
-const bedrockSkinError = client.bedrockAddonsError
-async function refreshBedrockSkins(): Promise<void> {
-  await client.loadBedrockAddons().catch(() => undefined)
-}
 function setMineEdition(edition: MineEdition): void {
   mineEdition.value = edition
-  if (edition === 'bedrock') {
-    void refreshBedrockSkins()
+}
+const bedrockSkinId = computed(() => client.config.value.bedrockSkinId || '')
+const bedrockSkinBusyId = ref('')
+const bedrockSkinDisplayName = computed(() => {
+  const chosen = skinList.value.find((skin) => skin.id === bedrockSkinId.value)
+  if (chosen) {
+    return chosen.name
+  }
+  return `${selectedSkin.value?.name || '史蒂夫'}（跟随 Java）`
+})
+
+async function applyBedrockSkin(skin: SkinInfo): Promise<void> {
+  if (bedrockSkinBusyId.value) {
+    return
+  }
+  bedrockSkinBusyId.value = skin.id
+  try {
+    const result = await client.selectBedrockSkin(skin)
+    showStatus(result.message || '已应用基岩版皮肤')
+  } catch (cause) {
+    showStatus(cause instanceof Error ? cause.message : String(cause), true)
+  } finally {
+    bedrockSkinBusyId.value = ''
   }
 }
-watch([activeTab, mineScope, mineEdition], ([tab, scope, edition]) => {
-  if (tab === 'mine' && scope === 'microsoft' && edition === 'bedrock') {
-    void refreshBedrockSkins()
+
+async function clearBedrockSkinSelection(): Promise<void> {
+  if (bedrockSkinBusyId.value) {
+    return
   }
-})
+  bedrockSkinBusyId.value = 'clear'
+  try {
+    await client.clearBedrockSkin()
+    showStatus('基岩版皮肤将跟随 Java 当前皮肤')
+  } catch (cause) {
+    showStatus(cause instanceof Error ? cause.message : String(cause), true)
+  } finally {
+    bedrockSkinBusyId.value = ''
+  }
+}
 const officialSkinHistory = ref<SkinInfo[]>([])
 const capeScope = ref<CapeScope>('official')
 const officialCapeEdition = ref<'java' | 'bedrock'>('java')
@@ -2598,7 +2623,7 @@ function setView(view: 'front' | 'back'): void {
                 @click="setMineEdition('bedrock')"
               >
                 基岩皮肤
-                <span>{{ bedrockSkinPacks.length }}</span>
+                <span>{{ microsoftSkinCount }}</span>
               </button>
             </div>
 
@@ -2667,57 +2692,51 @@ function setView(view: 'front' | 'back'): void {
 
             <template v-else>
               <div class="bedrock-skin-bar">
-                <button type="button" class="skin-ghost-button" :disabled="bedrockSkinLoading" @click="refreshBedrockSkins">
-                  <AclIcon name="arrow_clockwise_20_regular" :size="13" />
-                  <span>{{ bedrockSkinLoading ? '读取中' : '刷新' }}</span>
+                <span class="bedrock-skin-bar__note">
+                  <strong>基岩版本地皮肤包</strong>
+                  <span>选中的皮肤会在启动基岩版时写入本地皮肤包 ACL Local Skin，进入游戏后可在更衣室选择；微软在线皮肤请直接在游戏内更换。</span>
+                </span>
+                <button
+                  type="button"
+                  class="skin-ghost-button"
+                  :disabled="bedrockSkinBusyId !== '' || !bedrockSkinId"
+                  @click="clearBedrockSkinSelection"
+                >
+                  <span>跟随 Java 皮肤</span>
                 </button>
               </div>
+              <p class="cape-requirement">当前基岩皮肤：{{ bedrockSkinDisplayName }}</p>
               <div class="skin-grid skin-grid--official">
-                <article class="skin-card skin-card--bedrock" data-bedrock-local-skin>
-                  <span class="skin-card__face-art"><SkinFace :skin="current" /></span>
-                  <span class="skin-card__copy">
-                    <span class="skin-card__name">
-                      <strong>Java 同步皮肤</strong>
-                      <span class="skin-card__badge is-current">
-                        <AclIcon name="checkmark_16_regular" :size="11" />
-                        <span>本地</span>
-                      </span>
-                    </span>
-                    <small>基岩本地皮肤包 ACL-Local，无需登录微软账号；在基岩更衣室选择，受信任皮肤服务器可能忽略本地皮肤</small>
-                  </span>
-                </article>
-              </div>
-              <p v-if="bedrockSkinError" class="skin-form__error mine-official-lookup__error" role="alert">{{ bedrockSkinError }}</p>
-              <div v-if="bedrockSkinLoading && bedrockSkinPacks.length === 0" class="skin-empty">
-                <span class="spinner" aria-hidden="true"></span>
-                <strong>正在读取基岩皮肤</strong>
-              </div>
-              <div v-else-if="bedrockSkinPacks.length === 0" class="skin-empty">
-                <span class="skin-empty__icon"><AclIcon name="person_24_regular" :size="24" /></span>
-                <strong>暂无额外基岩皮肤包</strong>
-                <small>可在基岩资源中心的“我的资源”导入皮肤包，进入游戏更衣室使用</small>
-              </div>
-              <div v-else class="skin-grid skin-grid--official">
-                <article v-for="pack in bedrockSkinPacks" :key="pack.id" class="skin-card skin-card--bedrock">
-                  <span class="skin-card__face-art skin-card__pack-icon">
-                    <img v-if="pack.icon" :src="pack.icon" :alt="pack.name" loading="lazy" />
-                    <AclIcon v-else name="person_24_regular" :size="28" />
+                <button
+                  v-for="skin in skinList"
+                  :key="skin.id"
+                  class="skin-card skin-card--face"
+                  :class="{ 'is-selected': bedrockSkinId === skin.id }"
+                  type="button"
+                  :aria-pressed="bedrockSkinId === skin.id"
+                  :aria-label="`将 ${skin.name} 设为基岩版皮肤`"
+                  :disabled="bedrockSkinBusyId !== ''"
+                  @click="applyBedrockSkin(skin)"
+                >
+                  <span class="skin-card__face-art">
+                    <SkinFace :skin="skin" />
                   </span>
                   <span class="skin-card__copy">
                     <span class="skin-card__name">
-                      <strong :title="pack.name">{{ pack.name }}</strong>
-                      <span class="skin-card__badge is-current">
+                      <strong :title="skin.name">{{ skin.name }}</strong>
+                      <span v-if="bedrockSkinId === skin.id" class="skin-card__badge is-current">
                         <AclIcon name="checkmark_16_regular" :size="11" />
-                        <span>已安装</span>
+                        <span>使用中</span>
                       </span>
                     </span>
-                    <small>{{ pack.description || '基岩皮肤包' }}</small>
+                    <small>{{ (skin.source ?? 'official') === 'official' ? '官方示例' : skin.source === 'library' ? '皮肤站' : '离线皮肤' }} {{ modelLabel(skin.model) }}</small>
                   </span>
-                </article>
+                </button>
               </div>
+              <p v-if="skinList.length === 0" class="cape-requirement">暂无可用皮肤，请先在「我的皮肤 → 离线皮肤」导入。</p>
+            </template>
             </template>
           </template>
-        </template>
 
         <template v-else>
           <div class="cape-toolbar">
@@ -2953,7 +2972,7 @@ function setView(view: 'front' | 'back'): void {
           </template>
 
           <template v-else>
-            <p class="cape-requirement">离线披风由 Java 与基岩本地皮肤包共用；内置与导入的披风都会同步到两端。</p>
+            <p class="cape-requirement">离线披风会用于 Java 与基岩本地皮肤包，基岩版是否显示取决于版本与服务器</p>
             <div class="cape-grid">
               <button
                 type="button"
@@ -2980,7 +2999,7 @@ function setView(view: 'front' | 'back'): void {
                   </span>
                   <span class="cape-card__copy">
                     <strong>{{ cape.name }}</strong>
-                    <small>{{ client.config.value.capeId === cape.id ? '当前 · 双端通用' : cape.builtin ? '内置 · 双端通用' : '自定义 · 双端通用' }}</small>
+                    <small>{{ client.config.value.capeId === cape.id ? '当前' : cape.builtin ? '内置' : '自定义' }}</small>
                   </span>
                 </button>
                 <button

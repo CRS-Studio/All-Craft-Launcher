@@ -4,7 +4,7 @@ export interface BuiltinAvatar {
   src: string
 }
 
-
+// Minecraft 官方默认皮肤的头像，与皮肤库里的官方皮肤保持一致。
 export const BUILTIN_AVATARS: BuiltinAvatar[] = [
   { id: 'steve', name: '史蒂夫', src: '/skins/steve-face.png' },
   { id: 'alex', name: '艾莉克斯', src: '/skins/alex-face.png' },

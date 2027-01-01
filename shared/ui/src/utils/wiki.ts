@@ -1,8 +1,19 @@
 import { pinyin } from 'pinyin-pro'
 import { fetchRemoteText, type RemoteTextResult } from '../composables/useAclClient'
 import wikiTutorialTitles from '../data/wikiTutorials.json'
+import wikiRecipeRows from '../data/wikiRecipes.json'
 
-export type TutorialCategory = 'redstone' | 'farm' | 'survival' | 'command' | 'mod' | 'build' | 'bedrock'
+export type TutorialCategory = 'recipe' | 'survival' | 'build' | 'farm' | 'redstone' | 'command' | 'mod' | 'bedrock'
+
+export interface TutorialRecipe {
+  station: string
+  kind: 'shaped' | 'shapeless' | 'cooking' | 'stonecutting' | 'smithing'
+  grid?: string[]
+  ingredients: Array<[string, number]>
+  outputCount: number
+  time?: number
+  order?: string[]
+}
 
 export interface TutorialEntry {
   id: string
@@ -16,20 +27,24 @@ export interface TutorialEntry {
   sourceLabel: string
   url: string
   recommended?: boolean
+  recipe?: TutorialRecipe
+  recipes?: TutorialRecipe[]
 }
 
 export const tutorialCategoryOptions: Array<{ value: 'all' | TutorialCategory; label: string }> = [
   { value: 'all', label: '推荐' },
-  { value: 'redstone', label: '红石' },
-  { value: 'farm', label: '农场' },
+  { value: 'recipe', label: '合成' },
   { value: 'survival', label: '生存' },
+  { value: 'build', label: '建造' },
+  { value: 'farm', label: '农场' },
+  { value: 'redstone', label: '红石' },
   { value: 'command', label: '命令' },
   { value: 'mod', label: '模组' },
-  { value: 'build', label: '建造' },
   { value: 'bedrock', label: '基岩版' },
 ]
 
 const CATEGORY_LABELS: Record<TutorialCategory, string> = {
+  recipe: '合成',
   redstone: '红石',
   farm: '农场',
   survival: '生存',
@@ -100,6 +115,106 @@ function tutorial(
     recommended: options.recommended,
   }
 }
+
+interface WikiRecipeRaw {
+  id: string
+  n: string
+  r: Array<{
+    t: string
+    patternType: string
+    grid?: string[]
+    ingredients: Array<[string, number]>
+    count?: number
+    time?: number
+    order?: string[]
+  }>
+}
+
+function ingredientText(ingredients: Array<[string, number]>): string {
+  return ingredients.map(([name, count]) => `${name} × ${count}`).join('、')
+}
+
+function gridRowText(grid: string[]): string {
+  const rows: string[] = []
+  for (let row = 0; row < 3; row += 1) {
+    const cells = grid.slice(row * 3, row * 3 + 3)
+    if (cells.some((cell) => Boolean(cell))) {
+      rows.push(`第 ${row + 1} 行：${cells.map((cell) => cell || '空').join(' ｜ ')}`)
+    }
+  }
+  return rows.join('；')
+}
+
+function buildRecipeTutorial(raw: WikiRecipeRaw, recipes: TutorialRecipe[]): TutorialEntry {
+  const name = raw.n
+  const primary = recipes[0]
+  const summary = primary.kind === 'cooking'
+    ? `${name}：把 ${primary.ingredients.map(([ingredient]) => ingredient).join('、')} 放进${primary.station}烧炼，完成后得到 ${primary.outputCount} 个。`
+    : primary.kind === 'smithing'
+      ? `${name}：在${primary.station}用 ${primary.ingredients.map(([ingredient]) => ingredient).join(' + ')} 升级获得。`
+      : primary.kind === 'stonecutting'
+        ? `${name}：在${primary.station}加工 ${primary.ingredients.map(([ingredient]) => ingredient).join('、')}，每次产出 ${primary.outputCount} 个。`
+        : `${name}：${primary.kind === 'shapeless' ? '无序合成' : '在工作台按图摆放'}，需要 ${ingredientText(primary.ingredients)}，产出 ${primary.outputCount} 个。`
+  const steps: string[] = []
+  if (primary.kind === 'shaped' && primary.grid) {
+    steps.push(`准备材料：${ingredientText(primary.ingredients)}。带有“任意”“或”“等”的材料可以用同类方块替换。`)
+    steps.push(`打开${primary.station}，按 3×3 格子摆放：${gridRowText(primary.grid)}。`)
+    steps.push(`从结果格取出 ${name}${primary.outputCount > 1 ? ` × ${primary.outputCount}` : ''}。`)
+  } else if (primary.kind === 'shapeless') {
+    steps.push(`准备材料：${ingredientText(primary.ingredients)}。`)
+    steps.push(`打开${primary.station}，把这些材料放进任意格子，无序摆放也能合成。`)
+    steps.push(`合成得到 ${name}${primary.outputCount > 1 ? ` × ${primary.outputCount}` : ''}。`)
+  } else if (primary.kind === 'cooking') {
+    steps.push(`准备材料：${ingredientText(primary.ingredients)}。`)
+    const seconds = primary.time ? Math.max(1, Math.round(primary.time / 20)) : 10
+    steps.push(`打开${primary.station}，把材料放进上方格子，下方放煤炭、木炭或其他燃料。`)
+    steps.push(`等待约 ${seconds} 秒，烧炼完成后取出 ${name}${primary.outputCount > 1 ? ` × ${primary.outputCount}` : ''}。`)
+  } else if (primary.kind === 'stonecutting') {
+    steps.push(`准备材料：${ingredientText(primary.ingredients)}。`)
+    steps.push(`打开切石机，放入材料并选择 ${name}，每次产出 ${primary.outputCount} 个。`)
+  } else {
+    const order = primary.order && primary.order.length > 0 ? primary.order : primary.ingredients.map(([ingredient]) => ingredient)
+    steps.push(`准备材料：${order.join('、')}。`)
+    steps.push(`打开锻造台，依次放入模板、要升级的装备和升级材料。`)
+    steps.push(`确认后得到 ${name}${primary.outputCount > 1 ? ` × ${primary.outputCount}` : ''}。`)
+  }
+  if (recipes.length > 1) {
+    const otherNames = recipes.slice(1).map((item) => `${item.station}（${ingredientText(item.ingredients)}）`).join('；')
+    steps.push(`其他获取方式：${otherNames}。`)
+  }
+  return {
+    id: `recipe:${raw.id}`,
+    title: `${name}的合成与制作`,
+    aliases: [name, `${name}配方`, `${name}合成`, `${name}怎么做`, `${name}制作`, `${name}合成表`, raw.id, raw.id.replace(/_/g, ' ')],
+    category: 'recipe',
+    categoryLabel: CATEGORY_LABELS.recipe,
+    summary,
+    steps,
+    source: 'acl',
+    sourceLabel: 'ACL 合成表',
+    url: wikiLink(name),
+    recipe: primary,
+    recipes,
+  }
+}
+
+const recipeRawRows = (Array.isArray(wikiRecipeRows) ? wikiRecipeRows : []) as unknown as WikiRecipeRaw[]
+
+export const recipeTutorials: TutorialEntry[] = recipeRawRows
+  .filter((raw) => raw && typeof raw.id === 'string' && typeof raw.n === 'string' && Array.isArray(raw.r) && raw.r.length > 0)
+  .map((raw) => {
+    const recipes: TutorialRecipe[] = raw.r.map((item) => ({
+      station: item.t,
+      kind: (item.patternType === 'shaped' || item.patternType === 'shapeless' || item.patternType === 'cooking' ||
+        item.patternType === 'stonecutting' || item.patternType === 'smithing' ? item.patternType : 'shapeless') as TutorialRecipe['kind'],
+      grid: item.grid,
+      ingredients: item.ingredients,
+      outputCount: item.count && item.count > 0 ? item.count : 1,
+      time: item.time,
+      order: item.order,
+    }))
+    return buildRecipeTutorial(raw, recipes)
+  })
 
 export const builtinTutorials: TutorialEntry[] = [
   tutorial(
@@ -540,6 +655,48 @@ export const builtinTutorials: TutorialEntry[] = [
     { url: wikiLink('教程/建造房屋') },
   ),
   tutorial(
+    'build-roof-stairs',
+    '屋顶、楼梯与台阶建造技巧',
+    'build',
+    '用楼梯和台阶做坡屋顶、檐口与窗框，让房子不再像方盒子。',
+    [
+      '先搭好墙体与屋檐位置，屋顶向两侧各挑出 1 格，避免雨滴落在墙面上；木屋用深色原木做屋脊。',
+      '坡屋顶用楼梯方块铺斜面，内侧补满台阶或完整方块，防止从屋里看到缝隙和火把光。',
+      '窗户用玻璃板而不是玻璃块，四周用楼梯做窗框；每层窗台放活板门或台阶当装饰。',
+      '最后用灯笼、花盆、栅栏和树叶做外立面点缀，保持配色不超过 3 种主色。',
+    ],
+    ['屋顶', '楼梯', '台阶', '房屋建造', '建筑技巧', '屋檐', '房子设计'],
+    { url: wikiLink('教程/建造房屋') },
+  ),
+  tutorial(
+    'build-material-palette',
+    '建筑配色与材质搭配',
+    'build',
+    '选对主色、辅助色和点缀色，让建筑看起来更自然。',
+    [
+      '先定主色：石材、木材或陶瓦选一种占 60% 左右；辅助色用深浅不同的同类材质；点缀色只用少量亮色。',
+      '石砖搭配深色原木、白色混凝土搭配深色木板都是新手不容易出错的组合。',
+      '墙面不要大面积纯平，适当加入凹凸：柱子、窗框、花坛和雨棚都能打破平面。',
+      '生存模式先用泥土和圆石打草稿，确认比例后再换正式材质。',
+    ],
+    ['建筑配色', '材质搭配', '建筑材料', '装饰方块', '建筑教程'],
+    { url: wikiLink('教程/建造房屋') },
+  ),
+  tutorial(
+    'build-village-road',
+    '村庄改造与道路规划',
+    'build',
+    '从道路、路灯和农田入手改造村庄，比推倒重建更省材料。',
+    [
+      '先观察村庄原有房屋朝向，用草径、石砖和砂砾把主要道路连通，路宽保持 2 至 3 格。',
+      '每隔 8 至 10 格放一盏路灯：栅栏加灯笼，或者石墙加荧石，注意照明防止刷怪。',
+      '把农田用栅栏和活板门围起来，补上堆肥桶、水井和集市摊位，保留村民原有工作站点。',
+      '最后统一屋顶材质与外墙颜色，村庄整体风格会立刻整齐很多。',
+    ],
+    ['村庄改造', '道路', '路灯', '村庄建设', '建筑规划'],
+    { url: wikiLink('村庄') },
+  ),
+  tutorial(
     'redstone-fake',
     '红石误区与排错清单',
     'redstone',
@@ -554,29 +711,32 @@ export const builtinTutorials: TutorialEntry[] = [
     { url: wikiLink('红石电路') },
   ),
   tutorial(
-    'acl-online-not-open',
-    'ACL 联机板块说明',
+    'acl-terracotta-lobby',
+    'ACL 联机大厅与陶瓦联机',
     'mod',
-    '当前开源版本不包含联机大厅、房间、开服与好友功能，点击联机页面会提示“联机服务未开源”。',
+    'ACL 使用陶瓦（Terracotta）做 P2P 内网穿透联机，不需要自己安装服务端，也不用改路由器端口映射。',
     [
-      '开源仓库包含本地启动、版本下载、资源管理、皮肤与账户等基础功能。',
-      '联机相关代码与私有服务不在开源范围内，开源版本也不会连接任何私有接口。',
+      '进入联机选项后先同意联机协议，再打开联机大厅；公开房间直接点卡片或右下角“加入”。',
+      '第一次创建或加入房间时，ACL 会把陶瓦联机组件下载到 ACL/runtimes/terracotta，并显示下载进度和速度；以后直接复用，不再重复下载。',
+      '创建 Java 房间：选择版本并创建后，ACL 会自动启动游戏与陶瓦扫描。进入存档后按 Esc 选择“对局域网开放”，陶瓦检测到局域网世界后自动生成房间码。',
+      '把房间码发给好友，好友在加入框粘贴房间码即可；同一个世界只需房主开放一次局域网。',
+      '联机走点对点内网穿透，房主需要保持游戏和启动器运行；如果双方都在严格 NAT 或对称 NAT 下，自动选择公共中继节点，速度会受中继影响。',
     ],
-    ['联机服务', '联机服务未开源', '开源版联机'],
+    ['陶瓦', '陶瓦联机', 'ACL 联机', '联机大厅', '内网穿透', 'P2P 联机', '创建房间', '加入房间', '房间码', '局域网联机', 'terracotta'],
     { recommended: true, url: wikiLink('教程/联机') },
   ),
   tutorial(
     'acl-bedrock-download',
     'ACL 基岩版下载与安装说明',
     'bedrock',
-    '基岩版版本目录只展示可以下载的正式版与预览版；安装前需要登录微软正版账号，下载完成后由 ACL 调用官方运行时解包并启动。',
+    '基岩版版本目录现在无需登录微软正版账号即可选择并下载安装包；下载完成后由 ACL 调用官方运行时进行解包与启动。',
     [
-      '在下载页切到基岩版，进入版本目录选择可下载的正式版或预览版。',
-      '安装前请先登录微软账号，安装进度会在右下角悬浮窗和基岩安装面板里显示。',
-      '下载完成后 ACL 会校验文件并解包；如果注册失效，可在工具检测或重新启动时自动修复。',
-      '启动基岩版游戏时按官方要求使用微软账号同步授权。',
+      '在下载页切到基岩版，进入版本目录选择正式版或预览版。',
+      '没有登录微软账号也可以点击下载，安装进度会在右下角悬浮窗和基岩安装面板里显示。',
+      '下载完成后 ACL 会校验文件并解包注册；如果注册失效，可在工具检测或重新启动时自动修复。',
+      '启动基岩版游戏仍按官方要求使用微软账号同步授权；离线浏览和下载不需要登录。',
     ],
-    ['基岩下载', '基岩安装', '基岩版下载', '微软账号', 'bedrock download', 'pc基岩版'],
+    ['基岩下载', '基岩安装', '基岩版下载', '无需登录', 'bedrock download', 'pc基岩版'],
     { url: wikiLink('基岩版') },
   ),
   tutorial(
@@ -613,9 +773,9 @@ export const builtinTutorials: TutorialEntry[] = [
     'bedrock',
     'ACL 会把当前皮肤同步成基岩本地皮肤包，但正版账号披风和角色创建器 3D 装饰不会跨版本自动带过去。',
     [
-      '在皮肤库“我的”中选中的 Java 皮肤（包括从微软正版获取并上传的皮肤）会写入基岩本地皮肤包，进入基岩更衣室的经典皮肤里选择 ACL 本地皮肤即可本地显示；服务器若开启“只允许受信任皮肤”，其他玩家看不到自定义皮肤。',
+      '在皮肤库“我的”中选中的皮肤（包括从微软正版获取并上传的皮肤）会写入基岩开发皮肤包，进入基岩更衣室的经典皮肤里选择 ACL Local Skin 即可本地显示；服务器若开启“只允许受信任皮肤”，其他玩家看不到自定义皮肤。',
       '披风库的微软披风分“Java 披风”和“基岩披风”子选项卡：Java 披风来自 Java 正版账号，不会自动带到基岩；基岩商城披风与角色创建器 3D 装饰只属于基岩，也不会显示到 Java。',
-      '自定义披风可以导入，并在基岩子选项卡里选择基岩本地披风；它会随 ACL 基岩本地皮肤包一起生效，和 Java 当前披风互不影响。',
+      '自定义披风可以导入并随本地皮肤包写入披风字段，部分基岩版本或服务器可能不显示，不能替代基岩商城披风。',
     ],
     ['基岩皮肤', '皮肤互通', '披风', '微软披风', '基岩披风', '基岩商城', '3D装饰', 'cape'],
     { url: wikiLink('皮肤') },
@@ -844,7 +1004,9 @@ function scoreTutorial(entry: TutorialEntry, query: string, simplified: string):
     if (summary.includes(token)) score += 5
     if (steps.includes(token)) score += 2
   }
-  score += fuzzyChineseScore(title, aliases, simplified || query)
+  if (score < 40) {
+    score += fuzzyChineseScore(title, aliases, simplified || query)
+  }
   return score
 }
 
@@ -937,13 +1099,18 @@ export function searchBuiltinTutorials(query: string, category: 'all' | Tutorial
   const normalized = normalizeTutorialQuery(query)
   const simplified = simplifyTutorialQuery(query)
   const builtinPool = category === 'all' ? builtinTutorials : builtinTutorials.filter((entry) => entry.category === category)
-  if (!normalized) {
-    return [...builtinPool].sort((left, right) => Number(Boolean(right.recommended)) - Number(Boolean(left.recommended)))
-  }
   const wikiPool = category === 'all'
     ? syncedWikiTutorials
     : syncedWikiTutorials.filter((entry) => entry.category === category)
-  const scored = [...builtinPool, ...wikiPool]
+  const recipePool = category === 'all' || category === 'recipe' ? recipeTutorials : []
+  if (!normalized) {
+    if (category === 'recipe') return recipeTutorials
+    if (category === 'all') {
+      return [...builtinPool].sort((left, right) => Number(Boolean(right.recommended)) - Number(Boolean(left.recommended)))
+    }
+    return [...builtinPool, ...wikiPool].sort((left, right) => Number(Boolean(right.recommended)) - Number(Boolean(left.recommended)))
+  }
+  const scored = [...builtinPool, ...wikiPool, ...recipePool]
     .map((entry) => ({ entry, score: scoreTutorial(entry, normalized, simplified) }))
     .filter((item) => item.score > 0)
     .sort((left, right) => right.score - left.score)
@@ -956,7 +1123,7 @@ export function searchBuiltinTutorials(query: string, category: 'all' | Tutorial
     if (seen.has(item.entry.title)) continue
     seen.add(item.entry.title)
     output.push(item.entry)
-    if (output.length >= 40) break
+    if (output.length >= 80) break
   }
   return output
 }

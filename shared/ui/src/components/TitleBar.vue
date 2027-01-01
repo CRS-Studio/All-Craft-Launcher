@@ -21,8 +21,10 @@ async function syncMaximized(): Promise<void> {
   try {
     const value = await getCurrentWindow().isMaximized()
     maximized.value = value
+    document.documentElement.classList.toggle('acl-maximized', value)
   } catch {
     maximized.value = false
+    document.documentElement.classList.remove('acl-maximized')
   }
 }
 

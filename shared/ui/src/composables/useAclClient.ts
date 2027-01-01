@@ -3,9 +3,24 @@ import { listen } from '@tauri-apps/api/event'
 import { computed, ref } from 'vue'
 import type { NavId } from '../navigation'
 import { isIconThemeId, isThemeId, type IconThemeId, type ThemeId } from '../themes'
+import { terracottaIsActive, terracottaPhase, terracottaRoomCode } from '../terracotta'
 import { fetchRemoteSkinTexture, loadSkinImage, loadSkinTextureDataUrl, normalizeSkinImage } from '../utils/skin'
 import { runUpdateCheck, updateResult, type AppUpdateResult, type UpdateChannel } from '../updates'
 import { launcherLanguage, translateText } from '../i18n'
+import {
+  emptyFriendsOverview,
+  previewFriendCommand,
+  previewRecordBedrockLaunch,
+  previewRecordJavaLaunch,
+  type AclFriend,
+  type FriendAccount,
+  type FriendActivity,
+  type FriendInvite,
+  type FriendJoinRequest,
+  type FriendRequest,
+  type FriendsOverview,
+} from '../friends'
+
 export type Edition = 'java' | 'bedrock'
 export type AccountGroup = 'official' | 'offline'
 
@@ -46,6 +61,7 @@ export interface AclConfig {
   startupEdition: 'last' | Edition
   lastEdition: Edition
   skinId: string
+  bedrockSkinId: string
   capeId: string
   bedrockCapeId: string
   selectedJavaVersion: string
@@ -56,6 +72,7 @@ export interface AclConfig {
   javaPath: string
   javaDir: string
   bedrockDir: string
+  bedrockDataDir: string
   runtimeDir: string
   jvmArgs: string
   gameArgs: string
@@ -74,6 +91,9 @@ export interface AclConfig {
   windowMode: 'default' | 'custom' | 'fullscreen'
   windowWidth: number
   windowHeight: number
+  bedrockWindowMode: 'default' | 'custom' | 'fullscreen'
+  bedrockWindowWidth: number
+  bedrockWindowHeight: number
   verifyBeforeLaunch: boolean
   showAprilFools: boolean
   showLegacyVersions: boolean
@@ -177,7 +197,7 @@ export interface BedrockCatalog {
 export interface BedrockInstallProgress {
   id: string
   gdkVersion: string
-  phase: 'probing' | 'downloading' | 'verifying' | 'extracting' | 'installing' | 'installed' | 'completed' | 'error' | 'cancelled' | 'store' | string
+  phase: 'probing' | 'downloading' | 'verifying' | 'authorizing' | 'extracting' | 'installing' | 'installed' | 'completed' | 'error' | 'cancelled' | 'store' | string
   percent: number
   downloadedBytes: number
   totalBytes: number
@@ -354,6 +374,49 @@ export interface ResourceLibrary {
   counts: Record<ResourceKind, number>
 }
 
+export interface TerracottaState {
+  state?: string
+  room?: { id?: string } | string | null
+  url?: string
+  type?: number
+  difficulty?: string
+  index?: number
+  message?: string
+  error?: string
+  reason?: string
+}
+
+export interface TerracottaStatus {
+  installed: boolean
+  version: string
+  running: boolean
+  port: number
+  profile: string
+  room: string
+  phase?: string
+  index?: number
+  runtimeVersion?: string
+  profiles?: Array<{ name?: string; kind?: string; machine_id?: string }>
+  license: string
+  source: string
+  state?: TerracottaState
+  type?: number
+  url?: string
+  difficulty?: string
+  transport?: string
+  natTraversal?: boolean
+  publicNodes?: string[]
+}
+
+export interface TerracottaInstallProgress {
+  phase: string
+  percent: number
+  downloadedBytes: number
+  totalBytes: number
+  speedBytesPerSecond: number
+  label: string
+}
+
 export interface VersionEntry {
   id: string
   edition: Edition
@@ -431,6 +494,7 @@ export interface JavaCatalog {
 export interface BootstrapData {
   config: AclConfig
   dirs: Array<{ id: string; path: string }>
+  bedrockDataDefault?: string
   root: string
   platform: string
   arch?: string
@@ -686,6 +750,81 @@ export interface RemoveResult {
   config: AclConfig
 }
 
+export type LobbyCategory = 'vanilla' | 'modded' | 'resourcepack'
+
+export interface LobbyRoom {
+  id: string
+  name: string
+  description: string
+  roomCode: string
+  versionId: string
+  mcVersion: string
+  edition?: Edition
+  loader: string
+  modCount: number
+  hasResourcePack: boolean
+  category: LobbyCategory
+  maxPlayers: number
+  premiumOnly?: boolean
+  players: number
+  host: string
+  hostAclId: string
+  createdAt: number
+  updatedAt: number
+}
+
+export interface LobbyServer {
+  id: string
+  name: string
+  description: string
+  address: string
+  port: number
+  versionId: string
+  edition?: Edition
+  maxPlayers: number
+  category: LobbyCategory
+  host: string
+  hostAclId: string
+  official: boolean
+  createdAt: number
+  updatedAt: number
+}
+
+export interface LobbyOverview {
+  rooms: LobbyRoom[]
+  servers: LobbyServer[]
+  loggedIn: boolean
+  account: { aclId: string; username: string } | null
+}
+
+export interface LobbyRoomInput {
+  id?: string
+  name: string
+  description: string
+  roomCode: string
+  versionId: string
+  mcVersion: string
+  edition?: Edition
+  loader: string
+  modCount: number
+  hasResourcePack: boolean
+  maxPlayers: number
+  category: LobbyCategory
+  premiumOnly?: boolean
+}
+
+export interface LobbyServerInput {
+  id?: string
+  name: string
+  description: string
+  address: string
+  port: number
+  versionId: string
+  edition?: Edition
+  maxPlayers: number
+  category: LobbyCategory
+}
+
 export interface GameExitPayload {
   edition: string
   version: string
@@ -707,6 +846,181 @@ export interface LoginStartResult {
   device?: DeviceCodeInfo
 }
 
+
+export type RoomEdition = 'java' | 'bedrock'
+export type RoomVisibility = 'public' | 'friends' | 'invite'
+
+export interface MultiplayerCapability {
+  available: boolean
+  label: string
+  detail: string
+}
+
+export interface MultiplayerRoom {
+  id: string
+  name: string
+  edition: RoomEdition
+  source: 'local' | 'lan'
+  host: string
+  address: string
+  port: number
+  visibility: RoomVisibility | 'lan'
+  note: string
+  createdAt: number
+  updatedAt: number
+}
+
+export interface MultiplayerFriend {
+  id: string
+  name: string
+  note: string
+  addedAt: number
+}
+
+export interface MultiplayerOverview {
+  rooms: MultiplayerRoom[]
+  friends: MultiplayerFriend[]
+  capabilities: {
+    lanDiscovery: MultiplayerCapability
+    stun: MultiplayerCapability
+    ceramic: MultiplayerCapability
+    turnRelay: MultiplayerCapability
+    protocolBridge: MultiplayerCapability
+  }
+  localAddress: string
+  lanPort: number
+}
+
+export interface LanScanResult {
+  rooms: MultiplayerRoom[]
+  port: number
+  timeoutMs: number
+  multicastJoined: boolean
+  localAddress: string
+}
+
+export interface StunProbeResult {
+  server: string
+  mappedAddress: string
+  mappedPort: number
+  localAddress: string
+  localPort: number
+  latencyMs: number
+}
+
+export type ServerKind = 'vanilla' | 'fabric' | 'forge' | 'neoforge' | 'quilt' | 'paper' | 'purpur' | 'folia' | 'velocity' | 'waterfall'
+
+export interface ServerProperties {
+  port: number
+  motd: string
+  maxPlayers: number
+  viewDistance: number
+  simulationDistance: number
+  difficulty: 'peaceful' | 'easy' | 'normal' | 'hard'
+  gamemode: 'survival' | 'creative' | 'adventure' | 'spectator'
+  onlineMode: boolean
+  pvp: boolean
+  allowNether: boolean
+  whiteList: boolean
+  levelName: string
+}
+
+export interface ServerBackup {
+  name: string
+  bytes: number
+  path?: string
+  files?: number
+  createdAt?: number
+}
+
+export interface ServerStatus {
+  id: string
+  kind: ServerKind
+  supported: boolean
+  directory: string
+  jarInstalled: boolean
+  downloaded?: boolean
+  jarPath: string
+  jarBytes: number
+  eulaAccepted: boolean
+  configPath: string
+  eulaPath: string
+  running: boolean
+  pid: number | null
+  startedAt: number | null
+  port: number
+  localAddress: string
+  address: string
+  properties: ServerProperties
+  logPath: string
+  logTail: string
+  backups: ServerBackup[]
+  requiredJavaMajor: number
+  backupRetention: number
+}
+
+export interface ServerCoreInfo {
+  id: string
+  name: string
+  group: string
+  description: string
+  mods: boolean
+  plugins: boolean
+  loader: boolean
+}
+
+export interface ServerVersionEntry {
+  version: string
+  label: string
+  stable: boolean
+}
+
+export interface ServerReleaseInfo {
+  id: string
+  core: string
+  coreName: string
+  mcVersion: string
+  version: string
+  kind: string
+  javaMajor: number
+  fileName: string
+  downloadUrl: string
+  downloadSha1: string
+  downloadSha256: string
+  downloadSize: number
+  installerUrl: string
+  installerAlternateUrl?: string
+  installerSize: number
+  installerFileName: string
+  installerOnly?: boolean
+  launchArgsFile: string
+}
+
+export interface ServerInspectResult {
+  info: ServerReleaseInfo
+  id: string
+  installed: boolean
+  eulaAccepted: boolean
+  directory: string
+}
+
+export interface DedicatedServerStatus extends ServerStatus {
+  core?: string
+  coreName?: string
+  mcVersion?: string
+  loaderVersion?: string
+  directoryBytes?: number
+  serverDirectory?: string
+  info?: ServerReleaseInfo
+}
+
+export interface ServerBackupResult {
+  id: string
+  created: boolean
+  backup: ServerBackup | null
+  backups: ServerBackup[]
+  reason?: string
+}
 
 export interface JavaVerifyIssue {
   path: string
@@ -775,7 +1089,7 @@ export interface WorldBackupsResult {
 export interface WorldBackupCreateResult {
   world: string
   created: boolean
-  backup: WorldBackupEntry
+  backup: WorldBackupEntry | null
   backups: WorldBackupEntry[]
 }
 
@@ -783,6 +1097,35 @@ export interface WorldRestoreResult {
   world: string
   backup: string
   restored: boolean
+}
+
+export interface MultiplayerRoomInput {
+  id?: string
+  name: string
+  edition: RoomEdition
+  host?: string
+  address?: string
+  port?: number
+  visibility?: RoomVisibility
+  note?: string
+}
+
+export interface ServerConfigureInput {
+  id: string
+  acceptEula?: boolean
+  port?: number
+  autoPort?: boolean
+  motd?: string
+  maxPlayers?: number
+  viewDistance?: number
+  simulationDistance?: number
+  difficulty?: ServerProperties['difficulty']
+  gamemode?: ServerProperties['gamemode']
+  onlineMode?: boolean
+  pvp?: boolean
+  allowNether?: boolean
+  whiteList?: boolean
+  levelName?: string
 }
 
 export class CoreCallError extends Error {
@@ -796,7 +1139,7 @@ export class CoreCallError extends Error {
 
 export const DEFAULT_OAUTH_CLIENT_ID = 'ff17b208-0c8f-4003-9070-5a2e102caf62'
 const RETIRED_LEGACY_OAUTH_CLIENT_ID = '00000000402b5328'
-const PREVIEW_ROOT = '/tmp/acl-preview'
+const PREVIEW_ROOT = '/home/user/.local/share/com.crsstudio.acl'
 
 const defaultConfig: AclConfig = {
   edition: 'java',
@@ -804,6 +1147,7 @@ const defaultConfig: AclConfig = {
   lastEdition: 'java',
   versionIsolationMode: 'all',
   skinId: 'steve',
+  bedrockSkinId: '',
   capeId: '',
   bedrockCapeId: '',
   selectedJavaVersion: '',
@@ -814,6 +1158,7 @@ const defaultConfig: AclConfig = {
   javaPath: '',
   javaDir: '',
   bedrockDir: '',
+  bedrockDataDir: '',
   runtimeDir: '',
   jvmArgs: '',
   gameArgs: '',
@@ -831,6 +1176,9 @@ const defaultConfig: AclConfig = {
   windowMode: 'default',
   windowWidth: 854,
   windowHeight: 480,
+  bedrockWindowMode: 'default',
+  bedrockWindowWidth: 1280,
+  bedrockWindowHeight: 720,
   verifyBeforeLaunch: false,
   showAprilFools: true,
   showLegacyVersions: true,
@@ -887,6 +1235,8 @@ const PREVIEW_VERSIONS_KEY = 'acl.preview.versions.v1'
 const PREVIEW_CATALOG_KEY = 'acl.preview.catalog.v1'
 const PREVIEW_ACCOUNTS_KEY = 'acl.preview.accounts.v2'
 const PREVIEW_SAVED_ACCOUNTS_KEY = 'acl.preview.savedAccounts.v1'
+const PREVIEW_MULTIPLAYER_KEY = 'acl.preview.multiplayer.v1'
+const PREVIEW_SERVERS_KEY = 'acl.preview.servers.v1'
 const PREVIEW_PLATFORM_KEY = 'acl.preview.platform.v1'
 const PREVIEW_COMPAT_KEY = 'acl.preview.compat.v1'
 const PREVIEW_COMPAT_VERSION_KEY = 'acl.preview.compatVersion.v1'
@@ -896,6 +1246,7 @@ const PREVIEW_CAPES_KEY = 'acl.preview.capes.v1'
 const PREVIEW_MS_PROFILE_KEY = 'acl.preview.microsoftProfile.v1'
 const PREVIEW_BEDROCK_CATALOG_KEY = 'acl.preview.bedrockCatalog.v1'
 const PREVIEW_LOADER_KEY = 'acl.preview.loaderCatalog.v1'
+const PREVIEW_TERRACOTTA_KEY = 'acl.preview.terracotta.v1'
 const PREVIEW_WORLD_BACKUPS_KEY = 'acl.preview.worldBackups.v1'
 const previewJavaFallback = [{"id":"26.4.1","type":"release","releaseTime":"2026-12-17T14:36:40+00:00","iconKind":"release","image":"https://launchercontent.mojang.com/v2/images/26.4.1540x540.jpg"},{"id":"26.4.1-rc-4","type":"snapshot","releaseTime":"2026-12-16T13:12:00+00:00","iconKind":"snapshot","image":"https://launchercontent.mojang.com/v2/images/26.4.1rc4540x540.jpg"},{"id":"26.4.1-rc-3","type":"snapshot","releaseTime":"2026-12-15T14:17:22+00:00","iconKind":"snapshot","image":"https://launchercontent.mojang.com/v2/images/26.4.1rc3540x540.jpg"},{"id":"26.4.1-rc-2","type":"snapshot","releaseTime":"2026-12-14T14:09:59+00:00","iconKind":"snapshot","image":""},{"id":"26.4.1-rc-1","type":"snapshot","releaseTime":"2026-12-10T10:08:56+00:00","iconKind":"snapshot","image":"https://launchercontent.mojang.com/v2/images/26.4.1rc1540x540.jpg"},{"id":"26.4","type":"release","releaseTime":"2026-12-08T09:55:40+00:00","iconKind":"release","image":"https://launchercontent.mojang.com/v2/images/header540x540.jpg"},{"id":"26.4-rc-2","type":"snapshot","releaseTime":"2026-12-07T15:21:27+00:00","iconKind":"snapshot","image":"https://launchercontent.mojang.com/v2/images/26.4rc2540x540.jpg"},{"id":"26.4-rc-1","type":"snapshot","releaseTime":"2026-12-03T12:29:10+00:00","iconKind":"snapshot","image":"https://launchercontent.mojang.com/v2/images/26.4rc1540x540.jpg"},{"id":"26.4-pre-3","type":"snapshot","releaseTime":"2026-12-01T13:01:32+00:00","iconKind":"snapshot","image":"https://launchercontent.mojang.com/v2/images/540x540.jpg"},{"id":"26.4-pre-2","type":"snapshot","releaseTime":"2026-11-27T10:00:38+00:00","iconKind":"snapshot","image":"https://launchercontent.mojang.com/v2/images/26.4pre2540x540.jpg"},{"id":"26.4-pre-1","type":"snapshot","releaseTime":"2026-11-24T12:48:31+00:00","iconKind":"snapshot","image":"https://launchercontent.mojang.com/v2/images/26.4pre1540x540.jpg"},{"id":"26.4-snapshot-10","type":"snapshot","releaseTime":"2026-11-17T16:02:02+00:00","iconKind":"snapshot","image":"https://launchercontent.mojang.com/v2/images/26.4snapshot10540x540.jpg"},{"id":"26.4-snapshot-9","type":"snapshot","releaseTime":"2026-11-17T12:58:45+00:00","iconKind":"snapshot","image":"https://launchercontent.mojang.com/v2/images/26.4Snapshot9540x540.jpg"},{"id":"26.4-snapshot-8","type":"snapshot","releaseTime":"2026-11-10T14:20:05+00:00","iconKind":"snapshot","image":"https://launchercontent.mojang.com/v2/images/26.4snapshot8540x540.jpg"},{"id":"26.4-snapshot-7","type":"snapshot","releaseTime":"2026-11-03T13:08:56+00:00","iconKind":"snapshot","image":"https://launchercontent.mojang.com/v2/images/26.4snapshot7540x540.jpg"},{"id":"26.4-snapshot-6","type":"snapshot","releaseTime":"2026-10-27T13:40:29+00:00","iconKind":"snapshot","image":"https://launchercontent.mojang.com/v2/images/26.4snapshot6540x540.jpg"},{"id":"26.4-snapshot-5","type":"snapshot","releaseTime":"2026-10-20T12:15:06+00:00","iconKind":"snapshot","image":"https://launchercontent.mojang.com/v2/images/264snapshot5540x540.jpg"},{"id":"26.4-snapshot-4","type":"snapshot","releaseTime":"2026-10-13T12:05:46+00:00","iconKind":"snapshot","image":"https://launchercontent.mojang.com/v2/images/2026101313.44.02540x540.jpg"},{"id":"26.4-snapshot-3","type":"snapshot","releaseTime":"2026-10-06T12:54:26+00:00","iconKind":"snapshot","image":"https://launchercontent.mojang.com/v2/images/264snapshot3540x540.jpg"},{"id":"26.4-snapshot-2","type":"snapshot","releaseTime":"2026-09-29T11:32:57+00:00","iconKind":"snapshot","image":"https://launchercontent.mojang.com/v2/images/26.4snapshot2540x540.jpg"},{"id":"26.4-snapshot-1","type":"snapshot","releaseTime":"2026-09-22T13:38:53+00:00","iconKind":"snapshot","image":"https://launchercontent.mojang.com/v2/images/2026092216.02.58540x540.jpg"},{"id":"26.3","type":"release","releaseTime":"2026-09-15T11:23:02+00:00","iconKind":"release","image":"https://launchercontent.mojang.com/v2/images/dappledcamp540x540.jpg"},{"id":"26.3-rc-3","type":"snapshot","releaseTime":"2026-09-14T12:58:38+00:00","iconKind":"snapshot","image":"https://launchercontent.mojang.com/v2/images/26.3rc3540x540.jpg"},{"id":"26.3-rc-2","type":"snapshot","releaseTime":"2026-09-11T10:34:40+00:00","iconKind":"snapshot","image":"https://launchercontent.mojang.com/v2/images/26.3rc2540x540.jpg"}]
 const previewBedrockFallback = [{"id":"26.70","type":"release","channel":"retail","releaseTime":"2026-12-08","title":"26.70 - The Deep Freeze","image":"https://launchercontent.mojang.com/v2/images/deepfreezebedrock540x540.jpg","iconKind":"bedrock"},{"id":"26.60","type":"release","channel":"retail","releaseTime":"2026-10-27","title":"Minecraft: Bedrock Edition 26.60 Changelog","image":"https://launchercontent.mojang.com/v2/images/26.60.jpg","iconKind":"bedrock"},{"id":"26.50","type":"release","channel":"retail","releaseTime":"2026-09-15","title":"26.50 - Wilderness Bound","image":"https://launchercontent.mojang.com/v2/images/26.50.jpg","iconKind":"bedrock"},{"id":"26.40","type":"release","channel":"retail","releaseTime":"2026-08-04","title":"Minecraft: Bedrock Edition 26.40 Changelog","image":"https://launchercontent.mojang.com/v2/images/26.40.jpg","iconKind":"bedrock"},{"id":"26.30","type":"release","channel":"retail","releaseTime":"2026-06-16","title":"26.30 - Chaos Cubed","image":"https://launchercontent.mojang.com/v2/images/26.30.jpg","iconKind":"bedrock"},{"id":"26.20","type":"release","channel":"retail","releaseTime":"2026-05-05","title":"Minecraft: Bedrock Edition 26.20 Changelog","image":"https://launchercontent.mojang.com/v2/images/26.20.jpg","iconKind":"bedrock"},{"id":"26.10","type":"release","channel":"retail","releaseTime":"2026-03-24","title":"26.10 - Tiny Takeover","image":"https://launchercontent.mojang.com/v2/images/26.10.png","iconKind":"bedrock"},{"id":"26.0","type":"release","channel":"retail","releaseTime":"2026-02-10","title":"26.0 Update","image":"https://launchercontent.mojang.com/v2/images/26.0.jpg","iconKind":"bedrock"},{"id":"1.21.130","type":"release","channel":"retail","releaseTime":"2025-12-09","title":"1.21.130 - Mounts of Mayhem","image":"https://launchercontent.mojang.com/v2/images/1.21.130.png","iconKind":"bedrock"},{"id":"1.21.120","type":"release","channel":"retail","releaseTime":"2025-10-28","title":"1.21.120 Update","image":"https://launchercontent.mojang.com/v2/images/1.21.120.png","iconKind":"bedrock"},{"id":"1.21.111","type":"release","channel":"retail","releaseTime":"2025-09-30","title":"1.21.111 - The Copper Age","image":"https://launchercontent.mojang.com/v2/images/1.21.111.jpg","iconKind":"bedrock"},{"id":"1.21.100","type":"release","channel":"retail","releaseTime":"2025-08-05","title":"1.21.100 Update","image":"https://launchercontent.mojang.com/v2/images/1.21.100540.jpg","iconKind":"bedrock"},{"id":"1.21.90","type":"release","channel":"retail","releaseTime":"2025-06-17","title":"1.21.90 - Chase the Skies","image":"https://launchercontent.mojang.com/v2/images/1.21.90.jpg","iconKind":"bedrock"},{"id":"1.21.80","type":"release","channel":"retail","releaseTime":"2025-05-06","title":"1.21.80 Update","image":"https://launchercontent.mojang.com/v2/images/1.21.80.jpg","iconKind":"bedrock"},{"id":"1.21.70","type":"release","channel":"retail","releaseTime":"2025-03-25","title":"1.21.70 Update","image":"https://launchercontent.mojang.com/v2/images/1.21.70.jpg","iconKind":"bedrock"},{"id":"1.21.60","type":"release","channel":"retail","releaseTime":"2025-02-11","title":"1.21.60 Update","image":"https://launchercontent.mojang.com/v2/images/1.21.60.jpg","iconKind":"bedrock"},{"id":"1.21.50","type":"release","channel":"retail","releaseTime":"2024-12-03","title":"1.21.50 Update","image":"https://launchercontent.mojang.com/v2/images/1.21.50.png","iconKind":"bedrock"},{"id":"1.21.40","type":"release","channel":"retail","releaseTime":"2024-10-22","title":"Minecraft 1.21.40 Bedrock Changelog","image":"https://launchercontent.mojang.com/v2/images/1.21.40launcher.jpg","iconKind":"bedrock"}]
@@ -962,6 +1313,29 @@ export const resourceInstallProgress = ref<Record<string, ResourceInstallProgres
 export const resourceInstallBusy = ref(false)
 export const resourceInstallDialogOpen = ref(false)
 export const resourceInstallTask = ref<{ title: string; progressKey: string } | null>(null)
+const progressSpeedSamples = new Map<string, { at: number; speed: number; phase: string }>()
+
+// Progress bytes stay live, but the displayed speed switches only once every
+// 2 seconds so the number is readable and the page does not re-render a new
+// speed string on every core tick.
+function stableProgressSpeed(key: string, incoming: number, phase: string): number {
+  const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
+  const previous = progressSpeedSamples.get(key)
+  if (!previous || previous.phase !== phase) {
+    progressSpeedSamples.set(key, { at: now, speed: incoming, phase })
+    return incoming
+  }
+  if (now - previous.at >= 2000) {
+    progressSpeedSamples.set(key, { at: now, speed: incoming, phase })
+    return incoming
+  }
+  return previous.speed
+}
+
+function resetProgressSpeed(key: string): void {
+  progressSpeedSamples.delete(key)
+}
+
 export const javaInstallProgress = ref<Record<string, JavaInstallProgress>>({})
 export const javaInstallTask = ref<JavaInstallTask | null>(null)
 export const javaInstallDialogOpen = ref(false)
@@ -973,6 +1347,8 @@ let appToastTimer: ReturnType<typeof setTimeout> | undefined
 let downloadNoticeTimer: ReturnType<typeof setTimeout> | undefined
 const cancelledJavaInstallRequests = new Set<string>()
 let pendingJavaInstallCancel: Promise<void> | null = null
+let pendingBedrockInstallCancel: Promise<void> | null = null
+let activeBedrockInstallCall: { done: boolean } | null = null
 
 export function showAppToast(text: string, duration = 2600): void {
   appToastSequence += 1
@@ -1326,6 +1702,15 @@ export const downloadRequestedTab = ref<Edition | ''>('')
 export const loaderVersions = ref<LoaderVersion[]>([])
 export const loaderLoading = ref(false)
 export const loaderError = ref<string | null>(null)
+export const terracotta = ref<TerracottaStatus | null>(null)
+export const terracottaInstallProgress = ref<TerracottaInstallProgress | null>(null)
+export const friendsOverview = ref<FriendsOverview>(emptyFriendsOverview())
+export const friendsLoading = ref(false)
+export const friendsError = ref('')
+export const lobbyOverview = ref<LobbyOverview>({ rooms: [], servers: [], loggedIn: false, account: null })
+export const lobbyLoading = ref(false)
+export const lobbyLoaded = ref(false)
+export const lastServerStatus = ref<ServerStatus | null>(null)
 function previewLoadCrash(): GameCrashReport | null {
   try {
     const raw = window.localStorage.getItem('acl.preview.crash.v1')
@@ -1345,14 +1730,95 @@ function previewLoadCrash(): GameCrashReport | null {
 export const gameCrash = ref<GameCrashReport | null>(isTauriRuntime() ? null : previewLoadCrash())
 const cancelledLaunchPids = new Set<number>()
 export const trayQuitPrompt = ref(false)
+export const hostedLobbyRoomId = ref('')
+export const hostedLobbyServerId = ref('')
+
+export const hasActiveNetworking = computed(() => {
+  return terracottaIsActive(terracotta.value) || Boolean(lastServerStatus.value?.running)
+})
+
+export const quitPromptTitle = computed(() => {
+  const roomActive = terracottaIsActive(terracotta.value)
+  const serverRunning = Boolean(lastServerStatus.value?.running)
+  if (roomActive && serverRunning) {
+    return '当前正在联机并运行服务器'
+  }
+  if (serverRunning) {
+    return '当前正在运行服务器'
+  }
+  return '当前正在联机游戏'
+})
 let bedrockAutoUpdateTask: Promise<BedrockCompatibility | null> | null = null
 let bedrockEventBridgeStarted = false
+let lobbyRefreshBusy = false
+let lanAliveBusy = false
+let lanAliveMisses = 0
+let lanAliveRoomKey = ''
+
+async function expireHostedLobbyRoom(): Promise<void> {
+  const id = hostedLobbyRoomId.value
+  hostedLobbyRoomId.value = ''
+  if (id) {
+    await removeLobbyRoom(id).catch(() => undefined)
+  }
+  await stopTerracotta().catch(() => undefined)
+  showAppToast('该房间已失效', 3200)
+}
 
 function ensureBedrockEventBridge(): void {
   if (bedrockEventBridgeStarted || !isTauriRuntime()) {
     return
   }
   bedrockEventBridgeStarted = true
+  window.setInterval(() => {
+    if (lobbyRefreshBusy || (!hostedLobbyRoomId.value && !hostedLobbyServerId.value)) {
+      return
+    }
+    lobbyRefreshBusy = true
+    void callCore('lobby_refresh', {})
+      .then(() => loadLobbyOverview())
+      .catch(() => undefined)
+      .finally(() => {
+        lobbyRefreshBusy = false
+      })
+  }, 30000)
+  window.setInterval(() => {
+    if (lanAliveBusy || document.visibilityState === 'hidden') {
+      return
+    }
+    const status = terracotta.value
+    if (!hostedLobbyRoomId.value || terracottaPhase(status) !== 'host-ok' || !status?.running) {
+      lanAliveMisses = 0
+      lanAliveRoomKey = ''
+      return
+    }
+    const key = `${hostedLobbyRoomId.value}:${terracottaRoomCode(status)}`
+    if (lanAliveRoomKey !== key) {
+      lanAliveRoomKey = key
+      lanAliveMisses = 0
+    }
+    lanAliveBusy = true
+    void callCore<{ known: boolean; alive: boolean }>('multiplayer_lan_alive', {})
+      .then(async (result) => {
+        if (!hostedLobbyRoomId.value || !result?.known) {
+          lanAliveMisses = 0
+          return
+        }
+        if (result.alive) {
+          lanAliveMisses = 0
+          return
+        }
+        lanAliveMisses += 1
+        if (lanAliveMisses >= 2) {
+          lanAliveMisses = 0
+          await expireHostedLobbyRoom()
+        }
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        lanAliveBusy = false
+      })
+  }, 2500)
   const handleExternalQuit = async (): Promise<void> => {
     if (javaInstallTask.value?.status === 'running' || activeBedrockInstallId.value) {
       if (isTauriRuntime()) {
@@ -1361,7 +1827,14 @@ function ensureBedrockEventBridge(): void {
       downloadQuitPrompt.value = true
       return
     }
-    await quitApplication().catch(() => undefined)
+    if (!hasActiveNetworking.value) {
+      await quitApplication().catch(() => undefined)
+      return
+    }
+    if (isTauriRuntime()) {
+      await invoke('present_main_window').catch(() => undefined)
+    }
+    trayQuitPrompt.value = true
   }
   void listen('acl://tray-quit', () => {
     void handleExternalQuit()
@@ -1403,14 +1876,15 @@ function ensureBedrockEventBridge(): void {
       const payload = parsed.payload
       const id = String(payload.id ?? '')
       if (id) {
+        const phase = String(payload.phase ?? 'downloading')
         const progress: BedrockInstallProgress = {
           id,
           gdkVersion: String(payload.gdkVersion ?? ''),
-          phase: String(payload.phase ?? 'downloading'),
+          phase,
           percent: Number(payload.percent ?? 0),
           downloadedBytes: Number(payload.downloadedBytes ?? 0),
           totalBytes: Number(payload.totalBytes ?? 0),
-          speedBytesPerSecond: Number(payload.speedBytesPerSecond ?? 0),
+          speedBytesPerSecond: stableProgressSpeed(`bedrock:${id}`, Number(payload.speedBytesPerSecond ?? 0), phase),
           mirror: String(payload.mirror ?? ''),
           ...(typeof payload.label === 'string' ? { label: payload.label } : {}),
           ...(typeof payload.message === 'string' ? { message: payload.message } : {}),
@@ -1430,14 +1904,15 @@ function ensureBedrockEventBridge(): void {
       const payload = parsed.payload
       const id = String(payload.id ?? '')
       if (id) {
+        const phase = String(payload.phase ?? 'downloading')
         const progress: JavaInstallProgress = {
           id,
-          phase: String(payload.phase ?? 'downloading'),
+          phase,
           percent: Number(payload.percent ?? 0),
           downloadedBytes: Number(payload.downloadedBytes ?? 0),
           totalBytes: Number(payload.totalBytes ?? 0),
-          speedBytesPerSecond: Number(payload.speedBytesPerSecond ?? 0),
-          label: localizeProgressLabel(String(payload.label ?? ''), String(payload.phase ?? 'downloading')),
+          speedBytesPerSecond: stableProgressSpeed(`java:${id}`, Number(payload.speedBytesPerSecond ?? 0), phase),
+          label: localizeProgressLabel(String(payload.label ?? ''), phase),
         }
         javaInstallProgress.value = {
           ...javaInstallProgress.value,
@@ -1486,10 +1961,22 @@ function ensureBedrockEventBridge(): void {
         percent: Math.max(0, Math.min(100, Number(payload.percent ?? 0))),
         downloadedBytes: Number(payload.downloadedBytes ?? 0),
         totalBytes: Number(payload.totalBytes ?? 0),
-        speedBytesPerSecond: Number(payload.speedBytesPerSecond ?? 0),
+        speedBytesPerSecond: stableProgressSpeed(`resource:${key}`, Number(payload.speedBytesPerSecond ?? 0), phase),
         label: localizeProgressLabel(String(payload.label ?? ''), phase),
       }
       resourceInstallProgress.value = { ...resourceInstallProgress.value, [key]: entry }
+      return
+    }
+    if (parsed.type === 'terracotta.install.progress') {
+      const payload = parsed.payload
+      terracottaInstallProgress.value = {
+        phase: String(payload.phase ?? 'checking'),
+        percent: Math.max(0, Math.min(100, Number(payload.percent ?? 0))),
+        downloadedBytes: Number(payload.downloadedBytes ?? 0),
+        totalBytes: Number(payload.totalBytes ?? 0),
+        speedBytesPerSecond: Number(payload.speedBytesPerSecond ?? 0),
+        label: String(payload.label ?? '正在准备陶瓦联机组件'),
+      }
       return
     }
     if (parsed.type !== 'bedrock.runtime.progress') {
@@ -1756,6 +2243,7 @@ function previewLoadConfig(): AclConfig {
       startupEdition: parsed.startupEdition === 'java' || parsed.startupEdition === 'bedrock' ? parsed.startupEdition : 'last',
       lastEdition: parsed.lastEdition === 'bedrock' ? 'bedrock' : parsed.edition === 'bedrock' ? 'bedrock' : 'java',
       skinId: [...fallbackSkins, ...previewLoadCustomSkins()].some((skin) => skin.id === parsed.skinId) ? (parsed.skinId as string) : 'steve',
+      bedrockSkinId: typeof parsed.bedrockSkinId === 'string' && [...fallbackSkins, ...previewLoadCustomSkins()].some((skin) => skin.id === parsed.bedrockSkinId) ? parsed.bedrockSkinId : '',
       capeId: validCape,
       bedrockCapeId: validBedrockCape,
       selectedJavaVersion: typeof parsed.selectedJavaVersion === 'string' ? parsed.selectedJavaVersion : '',
@@ -1769,6 +2257,7 @@ function previewLoadConfig(): AclConfig {
       javaPath: typeof parsed.javaPath === 'string' ? parsed.javaPath : '',
       javaDir: typeof parsed.javaDir === 'string' ? parsed.javaDir : '',
       bedrockDir: typeof parsed.bedrockDir === 'string' ? parsed.bedrockDir : '',
+      bedrockDataDir: typeof parsed.bedrockDataDir === 'string' ? parsed.bedrockDataDir : '',
       runtimeDir: typeof parsed.runtimeDir === 'string' ? parsed.runtimeDir : '',
       jvmArgs: typeof parsed.jvmArgs === 'string' && parsed.jvmArgs.length <= 512 ? parsed.jvmArgs : '',
       gameArgs: typeof parsed.gameArgs === 'string' && parsed.gameArgs.length <= 512 ? parsed.gameArgs : '',
@@ -1815,6 +2304,16 @@ function previewLoadConfig(): AclConfig {
         typeof parsed.windowHeight === 'number' && parsed.windowHeight >= 240 && parsed.windowHeight <= 4320
           ? Math.round(parsed.windowHeight)
           : 480,
+      bedrockWindowMode:
+        parsed.bedrockWindowMode === 'custom' || parsed.bedrockWindowMode === 'fullscreen' ? parsed.bedrockWindowMode : 'default',
+      bedrockWindowWidth:
+        typeof parsed.bedrockWindowWidth === 'number' && parsed.bedrockWindowWidth >= 320 && parsed.bedrockWindowWidth <= 7680
+          ? Math.round(parsed.bedrockWindowWidth)
+          : 1280,
+      bedrockWindowHeight:
+        typeof parsed.bedrockWindowHeight === 'number' && parsed.bedrockWindowHeight >= 240 && parsed.bedrockWindowHeight <= 4320
+          ? Math.round(parsed.bedrockWindowHeight)
+          : 720,
       verifyBeforeLaunch: typeof parsed.verifyBeforeLaunch === 'boolean' ? parsed.verifyBeforeLaunch : false,
       showAprilFools: typeof parsed.showAprilFools === 'boolean' ? parsed.showAprilFools : true,
       showLegacyVersions: typeof parsed.showLegacyVersions === 'boolean' ? parsed.showLegacyVersions : true,
@@ -2057,6 +2556,547 @@ function previewVersionExists(list: { java: VersionEntry[]; bedrock: VersionEntr
   return list[edition].some((item) => item.id === id)
 }
 
+
+interface PreviewLobbyStore {
+  rooms: LobbyRoom[]
+  servers: LobbyServer[]
+}
+
+const PREVIEW_LOBBY_KEY = 'acl.preview.lobby.v1'
+
+function previewLobbyDefaultServers(): LobbyServer[] {
+  const seeded = 1766332800
+  return [
+    {
+      id: 'server-hypixel', name: 'Hypixel', description: '起床战争 空岛战争',
+      address: 'mc.hypixel.net', port: 25565, versionId: '1.8 至 26.x', edition: 'java', maxPlayers: 100000, category: 'vanilla',
+      host: 'Hypixel', hostAclId: '', official: true, createdAt: seeded, updatedAt: seeded,
+    },
+    {
+      id: 'server-wynncraft', name: 'Wynncraft', description: 'MMORPG',
+      address: 'play.wynncraft.com', port: 25565, versionId: '1.20+', edition: 'java', maxPlayers: 60000, category: 'resourcepack',
+      host: 'Wynncraft', hostAclId: '', official: true, createdAt: seeded - 60, updatedAt: seeded - 60,
+    },
+    {
+      id: 'server-2b2t', name: '2B2T', description: '无政府生存',
+      address: 'connect.2b2t.org', port: 25565, versionId: '最新版', edition: 'java', maxPlayers: 2000, category: 'vanilla',
+      host: '2B2T', hostAclId: '', official: true, createdAt: seeded - 120, updatedAt: seeded - 120,
+    },
+  ]
+}
+
+function previewLobbyNormalize(store: PreviewLobbyStore): PreviewLobbyStore {
+  store.rooms = store.rooms.map((room) => ({ ...room, edition: room.edition === 'bedrock' ? 'bedrock' : 'java' }))
+  store.servers = store.servers.map((server) => ({
+    ...server,
+    edition: server.edition === 'bedrock' ? 'bedrock' : 'java',
+    versionId: server.id === 'server-hypixel' && (server.versionId === '1.8–1.21' || server.versionId === '1.8 / 26.x') ? '1.8 至 26.x' : server.versionId,
+  }))
+  return store
+}
+
+function previewLobbyLoad(): PreviewLobbyStore {
+  if (canUseStorage()) {
+    try {
+      const raw = window.localStorage.getItem(PREVIEW_LOBBY_KEY)
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<PreviewLobbyStore>
+        return previewLobbyNormalize({
+          rooms: Array.isArray(parsed.rooms) ? parsed.rooms : [],
+          servers: Array.isArray(parsed.servers) && parsed.servers.length > 0 ? parsed.servers : previewLobbyDefaultServers(),
+        })
+      }
+    } catch {
+      void 0
+    }
+  }
+  return { rooms: [], servers: previewLobbyDefaultServers() }
+}
+
+function previewLobbySave(store: PreviewLobbyStore): void {
+  if (canUseStorage()) {
+    window.localStorage.setItem(PREVIEW_LOBBY_KEY, JSON.stringify(store))
+  }
+}
+
+const previewBannedTerms = [
+  '色情', '裸聊', '裸照', '约炮', '招嫖', '卖淫', '嫖娼', '黄片', '看黄', '成人视频', '成人电影', '黄色网站',
+  '赌博', '赌场', '博彩', '下注', '赌球', '六合彩', '时时彩', '百家乐', '老虎机',
+  '吸毒', '贩毒', '冰毒', '海洛因', '大麻', '摇头丸', '可卡因', '毒品', '制毒',
+]
+const previewBannedWords = new Set([
+  'porn', 'porno', 'nsfw', 'sex', 'sexy', 'nude', 'nudes', 'escort', 'onlyfans', 'adult',
+  'casino', 'gambling', 'gamble', 'betting', 'sportsbook',
+  'drug', 'drugs', 'cocaine', 'heroin', 'meth', 'weed', 'marijuana', 'cannabis',
+])
+
+function previewLobbyRejected(text: string): boolean {
+  const lower = text.toLowerCase()
+  if (previewBannedTerms.some((term) => lower.includes(term))) {
+    return true
+  }
+  const tokens = lower.split(/[^a-z0-9]+/).filter(Boolean)
+  return tokens.some((token) => previewBannedWords.has(token))
+}
+
+async function previewLobbyCommand(command: string, request: Record<string, unknown>, context: Parameters<typeof previewFriendCommand>[2]): Promise<unknown> {
+  const store = previewLobbyLoad()
+  const overview = await previewFriendCommand<FriendsOverview>('friend_overview', {}, context)
+  const account = overview.account
+  const requireLogin = () => {
+    if (!account) {
+      throw new CoreCallError('FRIEND_NOT_LOGGED_IN', '请先登录 ACL 账户')
+    }
+    return account
+  }
+  const now = Math.floor(Date.now() / 1000)
+  if (command === 'lobby_overview' || command === 'lobby_refresh') {
+    return {
+      rooms: store.rooms,
+      servers: store.servers,
+      loggedIn: Boolean(account),
+      account: account ? { aclId: account.aclId, username: account.username } : null,
+    } satisfies LobbyOverview
+  }
+  if (command === 'lobby_room_publish') {
+    const me = requireLogin()
+    const name = String(request.name ?? '').trim()
+    const description = String(request.description ?? '').trim()
+    const roomCode = String(request.roomCode ?? '').trim()
+    if (!name || !roomCode) {
+      throw new CoreCallError('INVALID_ARGUMENT', '房间信息无效')
+    }
+    if (previewLobbyRejected(name) || previewLobbyRejected(description)) {
+      throw new CoreCallError('CONTENT_REJECTED', '房间名称或描述包含违规内容')
+    }
+    const maxPlayers = Number(request.maxPlayers ?? 8)
+    if (!Number.isInteger(maxPlayers) || maxPlayers < 2 || maxPlayers > 8) {
+      throw new CoreCallError('INVALID_ARGUMENT', '房间人数需为 2 到 8 人')
+    }
+    const edition: Edition = request.edition === 'bedrock' ? 'bedrock' : 'java'
+    const loader = edition === 'bedrock' ? 'vanilla' : String(request.loader ?? 'vanilla')
+    let category = String(request.category ?? 'vanilla') as LobbyCategory
+    if (!['vanilla', 'modded', 'resourcepack'].includes(category)) category = 'vanilla'
+    if (category === 'vanilla' && ['fabric', 'forge', 'neoforge', 'quilt'].includes(loader)) category = 'modded'
+    if (category === 'vanilla' && Boolean(request.hasResourcePack)) category = 'resourcepack'
+    const existing = store.rooms.find((room) => room.hostAclId === me.aclId && typeof request.id === 'string' && room.id === request.id)
+    const room: LobbyRoom = {
+      id: existing?.id ?? `room-${Date.now()}`,
+      name,
+      description,
+      roomCode,
+      versionId: String(request.versionId ?? ''),
+      mcVersion: String(request.mcVersion ?? request.versionId ?? ''),
+      edition,
+      loader,
+      modCount: Math.max(0, Math.min(1000, Number(request.modCount ?? 0))),
+      hasResourcePack: Boolean(request.hasResourcePack),
+      category,
+      maxPlayers: Math.max(2, Math.min(8, Number.isFinite(maxPlayers) ? maxPlayers : 8)),
+      players: 1,
+      host: me.username,
+      hostAclId: me.aclId,
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+    }
+    store.rooms = [...store.rooms.filter((item) => item.id !== room.id && item.hostAclId !== me.aclId), room]
+    previewLobbySave(store)
+    return { room, rooms: store.rooms, shared: true }
+  }
+  if (command === 'lobby_room_remove') {
+    const me = requireLogin()
+    const id = String(request.id ?? '')
+    const before = store.rooms.length
+    store.rooms = store.rooms.filter((room) => !(room.id === id && room.hostAclId === me.aclId))
+    if (store.rooms.length === before) {
+      throw new CoreCallError('ROOM_NOT_FOUND', '房间不存在或已被删除')
+    }
+    previewLobbySave(store)
+    return { id, removed: true, rooms: store.rooms }
+  }
+  if (command === 'lobby_server_publish') {
+    const me = requireLogin()
+    const name = String(request.name ?? '').trim()
+    const description = String(request.description ?? '').trim()
+    const address = String(request.address ?? '').trim()
+    if (!name || !address || !/^[A-Za-z0-9._:-]+$/.test(address)) {
+      throw new CoreCallError('INVALID_ARGUMENT', '服务器信息无效')
+    }
+    if (previewLobbyRejected(name) || previewLobbyRejected(description)) {
+      throw new CoreCallError('CONTENT_REJECTED', '服务器名称或描述包含违规内容')
+    }
+    const port = Number(request.port ?? 25565)
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      throw new CoreCallError('INVALID_ARGUMENT', 'port must be between 1 and 65535')
+    }
+    const existing = store.servers.find((server) => server.hostAclId === me.aclId && typeof request.id === 'string' && server.id === request.id)
+    const category = ['vanilla', 'modded', 'resourcepack'].includes(String(request.category ?? '')) ? String(request.category) as LobbyCategory : 'vanilla'
+    const edition: Edition = request.edition === 'bedrock' ? 'bedrock' : 'java'
+    const server: LobbyServer = {
+      id: existing?.id ?? `server-${Date.now()}`,
+      name,
+      description,
+      address,
+      port,
+      versionId: String(request.versionId ?? ''),
+      edition,
+      maxPlayers: Math.max(1, Math.min(100000, Number(request.maxPlayers ?? 20) || 20)),
+      category,
+      host: me.username,
+      hostAclId: me.aclId,
+      official: false,
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+    }
+    store.servers = [...store.servers.filter((item) => item.id !== server.id && !(item.hostAclId === me.aclId && !item.official && item.id === server.id)), server]
+    previewLobbySave(store)
+    return { server, servers: store.servers }
+  }
+  if (command === 'lobby_server_remove') {
+    const me = requireLogin()
+    const id = String(request.id ?? '')
+    const before = store.servers.length
+    store.servers = store.servers.filter((server) => !(server.id === id && server.hostAclId === me.aclId))
+    if (store.servers.length === before) {
+      throw new CoreCallError('ROOM_NOT_FOUND', '服务器不存在或已被删除')
+    }
+    previewLobbySave(store)
+    return { id, removed: true, servers: store.servers }
+  }
+  throw new CoreCallError('UNKNOWN_METHOD', `Unknown method: ${command}`)
+}
+
+interface PreviewMultiplayerStore {
+  rooms: MultiplayerRoom[]
+  friends: MultiplayerFriend[]
+}
+
+interface PreviewServerRecord {
+  jarInstalled: boolean
+  eulaAccepted: boolean
+  properties: ServerProperties
+  running: boolean
+  pid: number | null
+  startedAt: number | null
+  logTail: string
+  backups: ServerBackup[]
+}
+
+function previewLoadMultiplayer(): PreviewMultiplayerStore {
+  if (!canUseStorage()) {
+    return { rooms: [], friends: [] }
+  }
+  try {
+    const raw = window.localStorage.getItem(PREVIEW_MULTIPLAYER_KEY)
+    if (!raw) {
+      return { rooms: [], friends: [] }
+    }
+    const parsed = JSON.parse(raw) as Partial<PreviewMultiplayerStore>
+    return {
+      rooms: Array.isArray(parsed.rooms) ? parsed.rooms : [],
+      friends: Array.isArray(parsed.friends) ? parsed.friends : [],
+    }
+  } catch {
+    return { rooms: [], friends: [] }
+  }
+}
+
+function previewSaveMultiplayer(store: PreviewMultiplayerStore): void {
+  if (canUseStorage()) {
+    window.localStorage.setItem(PREVIEW_MULTIPLAYER_KEY, JSON.stringify(store))
+  }
+}
+
+function previewMultiplayerOverview(): MultiplayerOverview {
+  const store = previewLoadMultiplayer()
+  return {
+    rooms: store.rooms,
+    friends: store.friends,
+    capabilities: {
+      lanDiscovery: { available: true, label: '局域网发现', detail: '' },
+      stun: { available: true, label: 'STUN', detail: '' },
+      ceramic: { available: true, label: '陶瓦联机', detail: '' },
+      turnRelay: { available: false, label: 'TURN 中继', detail: '' },
+      protocolBridge: { available: false, label: 'Java 与基岩协议桥', detail: '' },
+    },
+    localAddress: '192.168.1.24',
+    lanPort: 4445,
+  }
+}
+
+function previewRoomSave(request: MultiplayerRoomInput): { room: MultiplayerRoom; rooms: MultiplayerRoom[] } {
+  const store = previewLoadMultiplayer()
+  const name = String(request.name ?? '').trim()
+  if (!name || name.length > 64) {
+    throw new CoreCallError('INVALID_ARGUMENT', '房间名称需为 1 到 64 个字符')
+  }
+  if (request.edition !== 'java' && request.edition !== 'bedrock') {
+    throw new CoreCallError('INVALID_ARGUMENT', 'edition must be java or bedrock')
+  }
+  const port = request.port === undefined ? 25565 : Number(request.port)
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new CoreCallError('INVALID_ARGUMENT', '端口需在 1 到 65535 之间')
+  }
+  const address = String(request.address ?? '192.168.1.24').trim()
+  if (!/^[A-Za-z0-9.:_-]{1,255}$/.test(address)) {
+    throw new CoreCallError('INVALID_ARGUMENT', '房间地址格式无效')
+  }
+  const visibility: RoomVisibility = request.visibility ?? (store.rooms.find((room) => room.id === request.id)?.visibility as RoomVisibility) ?? 'invite'
+  if (!['public', 'friends', 'invite'].includes(visibility)) {
+    throw new CoreCallError('INVALID_ARGUMENT', '房间可见范围无效')
+  }
+  const now = Date.now()
+  const existing = request.id ? store.rooms.find((room) => room.id === request.id) : undefined
+  if (request.id && !existing) {
+    throw new CoreCallError('ROOM_NOT_FOUND', '找不到要更新的房间')
+  }
+  const room: MultiplayerRoom = {
+    id: existing?.id ?? `room-preview-${now}-${previewIdCounter++}`,
+    name,
+    edition: request.edition,
+    source: 'local',
+    host: request.host ?? existing?.host ?? '本地玩家',
+    address,
+    port,
+    visibility,
+    note: request.note ?? existing?.note ?? '',
+    createdAt: existing?.createdAt ?? now,
+    updatedAt: now,
+  }
+  store.rooms = existing ? store.rooms.map((item) => (item.id === room.id ? room : item)) : [room, ...store.rooms].slice(0, 30)
+  previewSaveMultiplayer(store)
+  return { room, rooms: store.rooms }
+}
+
+function previewRoomRemove(id: string): { id: string; removed: boolean; rooms: MultiplayerRoom[] } {
+  const store = previewLoadMultiplayer()
+  if (!store.rooms.some((room) => room.id === id)) {
+    throw new CoreCallError('ROOM_NOT_FOUND', '找不到要移除的房间')
+  }
+  store.rooms = store.rooms.filter((room) => room.id !== id)
+  previewSaveMultiplayer(store)
+  return { id, removed: true, rooms: store.rooms }
+}
+
+function previewFriendSave(name: string, note: string): { friend: MultiplayerFriend; friends: MultiplayerFriend[] } {
+  const cleanName = name.trim()
+  const cleanNote = note.trim()
+  if (!cleanName || cleanName.length > 48) {
+    throw new CoreCallError('INVALID_ARGUMENT', '好友名称需为 1 到 48 个字符')
+  }
+  if (cleanNote.length > 120) {
+    throw new CoreCallError('INVALID_ARGUMENT', '备注不能超过 120 个字符')
+  }
+  const store = previewLoadMultiplayer()
+  const existing = store.friends.find((friend) => friend.name.toLowerCase() === cleanName.toLowerCase())
+  const friend: MultiplayerFriend = {
+    id: existing?.id ?? `friend-preview-${Date.now()}-${previewIdCounter++}`,
+    name: cleanName,
+    note: cleanNote,
+    addedAt: existing?.addedAt ?? Date.now(),
+  }
+  store.friends = existing ? store.friends.map((item) => (item.id === friend.id ? friend : item)) : [friend, ...store.friends].slice(0, 50)
+  previewSaveMultiplayer(store)
+  return { friend, friends: store.friends }
+}
+
+function previewFriendRemove(name: string): { name: string; removed: boolean; friends: MultiplayerFriend[] } {
+  const store = previewLoadMultiplayer()
+  const existing = store.friends.find((friend) => friend.name.toLowerCase() === name.toLowerCase())
+  if (!existing) {
+    throw new CoreCallError('FRIEND_NOT_FOUND', '好友名单中没有这个名字')
+  }
+  store.friends = store.friends.filter((friend) => friend.id !== existing.id)
+  previewSaveMultiplayer(store)
+  return { name, removed: true, friends: store.friends }
+}
+
+function previewServerKind(id: string): ServerKind {
+  const lower = id.toLowerCase()
+  if (lower.includes('neoforge')) {
+    return 'neoforge'
+  }
+  if (lower.includes('fabric')) {
+    return 'fabric'
+  }
+  if (lower.includes('quilt')) {
+    return 'quilt'
+  }
+  if (lower.includes('forge')) {
+    return 'forge'
+  }
+  return 'vanilla'
+}
+
+function previewDefaultServerProperties(): ServerProperties {
+  return {
+    port: 25565,
+    motd: 'A Minecraft Server',
+    maxPlayers: 20,
+    viewDistance: 10,
+    simulationDistance: 10,
+    difficulty: 'easy',
+    gamemode: 'survival',
+    onlineMode: true,
+    pvp: true,
+    allowNether: true,
+    whiteList: false,
+    levelName: 'world',
+  }
+}
+
+function previewLoadServers(): Record<string, PreviewServerRecord> {
+  if (!canUseStorage()) {
+    return {}
+  }
+  try {
+    const raw = window.localStorage.getItem(PREVIEW_SERVERS_KEY)
+    if (!raw) {
+      return {}
+    }
+    const parsed = JSON.parse(raw) as Record<string, PreviewServerRecord>
+    return parsed && typeof parsed === 'object' ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
+function previewSaveServers(servers: Record<string, PreviewServerRecord>): void {
+  if (canUseStorage()) {
+    window.localStorage.setItem(PREVIEW_SERVERS_KEY, JSON.stringify(servers))
+  }
+}
+
+function previewServerRecord(servers: Record<string, PreviewServerRecord>, id: string): PreviewServerRecord {
+  if (!servers[id]) {
+    servers[id] = {
+      jarInstalled: false,
+      eulaAccepted: false,
+      properties: previewDefaultServerProperties(),
+      running: false,
+      pid: null,
+      startedAt: null,
+      logTail: '',
+      backups: [],
+    }
+  }
+  return servers[id]
+}
+
+function previewBuildServerStatus(id: string, record: PreviewServerRecord): ServerStatus {
+  const kind = previewServerKind(id)
+  return {
+    id,
+    kind,
+    supported: kind === 'vanilla',
+    directory: `ACL/.minecraft-Java/servers/${id}`,
+    jarInstalled: record.jarInstalled,
+    jarPath: `ACL/.minecraft-Java/servers/${id}/server.jar`,
+    jarBytes: record.jarInstalled ? 52428800 : 0,
+    eulaAccepted: record.eulaAccepted,
+    configPath: `ACL/.minecraft-Java/servers/${id}/server.properties`,
+    eulaPath: `ACL/.minecraft-Java/servers/${id}/eula.txt`,
+    running: record.running,
+    pid: record.pid,
+    startedAt: record.startedAt,
+    port: record.properties.port,
+    localAddress: '192.168.1.24',
+    address: `192.168.1.24:${record.properties.port}`,
+    properties: { ...record.properties },
+    logPath: `ACL/.minecraft-Java/servers/${id}/logs/acl-console.log`,
+    logTail: record.logTail,
+    backups: record.backups,
+    requiredJavaMajor: 21,
+    backupRetention: 5,
+  }
+}
+
+function previewRequireJavaVersion(id: string): void {
+  const list = previewLoadVersions().java
+  if (!list.some((item) => item.id === id)) {
+    throw new CoreCallError('VERSION_NOT_FOUND', '服务端版本未安装 请先安装对应 Java 版本')
+  }
+}
+
+function previewServerStatus(id: string): ServerStatus {
+  previewRequireJavaVersion(id)
+  const servers = previewLoadServers()
+  return previewBuildServerStatus(id, previewServerRecord(servers, id))
+}
+
+function previewServerConfigure(request: ServerConfigureInput): ServerStatus {
+  previewRequireJavaVersion(request.id)
+  if (previewServerKind(request.id) !== 'vanilla') {
+    throw new CoreCallError('SERVER_LOADER_UNSUPPORTED', 'Fabric、Forge、NeoForge 与 Quilt 服务端将在后续版本接入')
+  }
+  const servers = previewLoadServers()
+  const record = previewServerRecord(servers, request.id)
+  const next = { ...record.properties }
+  if (request.port !== undefined) {
+    if (!Number.isInteger(request.port) || request.port < 1024 || request.port > 65535) {
+      throw new CoreCallError('INVALID_ARGUMENT', '端口需在 1024 到 65535 之间')
+    }
+    next.port = request.port
+  }
+  if (request.autoPort) {
+    next.port = 25565
+  }
+  if (request.motd !== undefined) {
+    if (request.motd.length > 128) {
+      throw new CoreCallError('INVALID_ARGUMENT', 'MOTD 不能超过 128 个字符')
+    }
+    next.motd = request.motd
+  }
+  if (request.maxPlayers !== undefined) {
+    if (!Number.isInteger(request.maxPlayers) || request.maxPlayers < 1 || request.maxPlayers > 200) {
+      throw new CoreCallError('INVALID_ARGUMENT', '最大玩家数需在 1 到 200 之间')
+    }
+    next.maxPlayers = request.maxPlayers
+  }
+  for (const [key, min, max, label] of [
+    ['viewDistance', 2, 32, '视距'],
+    ['simulationDistance', 2, 32, '模拟距离'],
+  ] as const) {
+    const value = request[key]
+    if (value !== undefined) {
+      if (!Number.isInteger(value) || value < min || value > max) {
+        throw new CoreCallError('INVALID_ARGUMENT', `${label}需在 ${min} 到 ${max} 之间`)
+      }
+      next[key] = value
+    }
+  }
+  if (request.difficulty !== undefined) {
+    if (!['peaceful', 'easy', 'normal', 'hard'].includes(request.difficulty)) {
+      throw new CoreCallError('INVALID_ARGUMENT', '难度选项无效')
+    }
+    next.difficulty = request.difficulty
+  }
+  if (request.gamemode !== undefined) {
+    if (!['survival', 'creative', 'adventure', 'spectator'].includes(request.gamemode)) {
+      throw new CoreCallError('INVALID_ARGUMENT', '游戏模式无效')
+    }
+    next.gamemode = request.gamemode
+  }
+  for (const key of ['onlineMode', 'pvp', 'allowNether', 'whiteList'] as const) {
+    const value = request[key]
+    if (value !== undefined) {
+      next[key] = Boolean(value)
+    }
+  }
+  if (request.levelName !== undefined) {
+    if (!/^[A-Za-z0-9_-]{1,32}$/.test(request.levelName)) {
+      throw new CoreCallError('INVALID_ARGUMENT', '世界名称仅支持字母数字下划线和连字符 最多 32 个字符')
+    }
+    next.levelName = request.levelName
+  }
+  if (request.acceptEula) {
+    record.eulaAccepted = true
+  }
+  record.properties = next
+  servers[request.id] = record
+  previewSaveServers(servers)
+  return previewBuildServerStatus(request.id, record)
+}
 
 function previewPlatform(): BedrockPlatform {
   if (!canUseStorage()) {
@@ -2798,9 +3838,15 @@ async function previewCall<T>(command: string, request: Record<string, unknown>)
         { id: 'javaLogs', path: `${current.javaDir || `${PREVIEW_ROOT}/.minecraft-Java`}/logs` },
         { id: 'bedrockHome', path: current.bedrockDir || `${PREVIEW_ROOT}/.minecraft-Bedrock` },
         { id: 'bedrockVersions', path: `${current.bedrockDir || `${PREVIEW_ROOT}/.minecraft-Bedrock`}/versions` },
+        { id: 'bedrockData', path: current.bedrockDataDir || `${PREVIEW_ROOT}/.minecraft-Bedrock/com.mojang` },
+        { id: 'bedrockWorlds', path: `${current.bedrockDataDir || `${PREVIEW_ROOT}/.minecraft-Bedrock/com.mojang`}/minecraftWorlds` },
+        { id: 'bedrockBehaviorPacks', path: `${current.bedrockDataDir || `${PREVIEW_ROOT}/.minecraft-Bedrock/com.mojang`}/behavior_packs` },
+        { id: 'bedrockResourcePacks', path: `${current.bedrockDataDir || `${PREVIEW_ROOT}/.minecraft-Bedrock/com.mojang`}/resource_packs` },
+        { id: 'bedrockSkinPacks', path: `${current.bedrockDataDir || `${PREVIEW_ROOT}/.minecraft-Bedrock/com.mojang`}/skin_packs` },
         { id: 'bedrockLogs', path: `${current.bedrockDir || `${PREVIEW_ROOT}/.minecraft-Bedrock`}/logs` },
         { id: 'runtimeHome', path: current.runtimeDir || `${PREVIEW_ROOT}/ACL/runtimes` },
       ],
+      bedrockDataDefault: `${PREVIEW_ROOT}/.minecraft-Bedrock/com.mojang`,
       root: PREVIEW_ROOT,
       platform: previewPlatform(),
       arch: 'wasm',
@@ -3042,6 +4088,24 @@ async function previewCall<T>(command: string, request: Record<string, unknown>)
       }
       next.windowHeight = Math.round(request.windowHeight)
     }
+    if (request.bedrockWindowMode !== undefined) {
+      if (request.bedrockWindowMode !== 'default' && request.bedrockWindowMode !== 'custom' && request.bedrockWindowMode !== 'fullscreen') {
+        throw new CoreCallError('INVALID_ARGUMENT', 'bedrockWindowMode must be default, custom or fullscreen')
+      }
+      next.bedrockWindowMode = request.bedrockWindowMode
+    }
+    if (request.bedrockWindowWidth !== undefined) {
+      if (typeof request.bedrockWindowWidth !== 'number' || request.bedrockWindowWidth < 320 || request.bedrockWindowWidth > 7680) {
+        throw new CoreCallError('INVALID_ARGUMENT', 'bedrockWindowWidth must be between 320 and 7680')
+      }
+      next.bedrockWindowWidth = Math.round(request.bedrockWindowWidth)
+    }
+    if (request.bedrockWindowHeight !== undefined) {
+      if (typeof request.bedrockWindowHeight !== 'number' || request.bedrockWindowHeight < 240 || request.bedrockWindowHeight > 4320) {
+        throw new CoreCallError('INVALID_ARGUMENT', 'bedrockWindowHeight must be between 240 and 4320')
+      }
+      next.bedrockWindowHeight = Math.round(request.bedrockWindowHeight)
+    }
     const booleanFields = [
       'verifyBeforeLaunch',
       'showAprilFools',
@@ -3134,7 +4198,7 @@ async function previewCall<T>(command: string, request: Record<string, unknown>)
       }
       next.iconTheme = request.iconTheme
     }
-    for (const field of ['javaDir', 'bedrockDir', 'runtimeDir'] as const) {
+    for (const field of ['javaDir', 'bedrockDir', 'bedrockDataDir', 'runtimeDir'] as const) {
       if (request[field] !== undefined) {
         if (typeof request[field] !== 'string') {
           throw new CoreCallError('INVALID_ARGUMENT', `${field} must be a string`)
@@ -3602,6 +4666,21 @@ async function previewCall<T>(command: string, request: Record<string, unknown>)
     previewSaveConfig(next)
     return { config: next, bedrockCapeId: id, synced: true } as T
   }
+  if (command === 'bedrock_skin_save') {
+    const id = String(request.id ?? '').trim()
+    if (!id) {
+      const next = { ...current, bedrockSkinId: '' }
+      previewSaveConfig(next)
+      return { config: next, saved: false, cleared: true, synced: false } as T
+    }
+    const skin = [...fallbackSkins, ...previewLoadCustomSkins()].find((item) => item.id === id)
+    if (!skin) {
+      throw new CoreCallError('SKIN_NOT_FOUND', '皮肤不存在')
+    }
+    const next = { ...current, bedrockSkinId: id }
+    previewSaveConfig(next)
+    return { config: next, saved: true, synced: true, bedrockSkinId: id } as T
+  }
   if (command === 'bedrock_addon_import') {
     throw new CoreCallError('NOT_SUPPORTED', '浏览器预览不支持导入本地附加包')
   }
@@ -3625,6 +4704,83 @@ async function previewCall<T>(command: string, request: Record<string, unknown>)
     }))
     previewSaveResources([...entries, ...existing])
     return { imported: entries.length, items } as T
+  }
+  if (command.startsWith('lobby_')) {
+    return (await previewLobbyCommand(command, request, {
+      selectedVersionId: current.selectedJavaVersion,
+      versions: previewLoadVersions().java,
+    })) as T
+  }
+  if (command.startsWith('friend_')) {
+    const versionList = previewLoadVersions().java
+    try {
+      return (await previewFriendCommand(command, request, {
+        selectedVersionId: current.selectedJavaVersion,
+        versions: versionList,
+      })) as T
+    } catch (cause) {
+      throw new CoreCallError('FRIEND_ERROR', errorMessage(cause))
+    }
+  }
+  if (command === 'terracotta_cancel') {
+    return { cancelled: true } as T
+  }
+  if (command === 'terracotta_status') {
+    const stored = canUseStorage() ? window.localStorage.getItem(PREVIEW_TERRACOTTA_KEY) : null
+    if (stored) {
+      return JSON.parse(stored) as T
+    }
+    return { installed: false, version: '0.4.2', running: false, port: 0, profile: '', room: '', phase: 'idle', profiles: [], license: 'AGPL-3.0-or-later', source: 'https://github.com/burningtnt/Terracotta' } as T
+  }
+  if (command === 'terracotta_install' || command === 'terracotta_start' || command === 'terracotta_join' || command === 'terracotta_reset' || command === 'terracotta_stop') {
+    const previousRaw = canUseStorage() ? window.localStorage.getItem(PREVIEW_TERRACOTTA_KEY) : null
+    const previous = previousRaw
+      ? (JSON.parse(previousRaw) as TerracottaStatus)
+      : { installed: false, version: '0.4.2', running: false, port: 0, profile: '', room: '', phase: 'idle', profiles: [], license: 'AGPL-3.0-or-later', source: 'https://github.com/burningtnt/Terracotta' }
+    const next: TerracottaStatus = { ...previous }
+    if (command === 'terracotta_install') {
+      next.installed = true
+      next.phase = next.running ? next.phase : 'waiting'
+    } else if (!next.installed) {
+      throw new CoreCallError('TERRACOTTA_START_FAILED', '陶瓦运行包尚未安装')
+    } else if (command === 'terracotta_start' || command === 'terracotta_join') {
+      const player = String(request.player ?? '').trim()
+      const room = String(request.room ?? '').trim()
+      if (!player || (command === 'terracotta_join' && !room)) {
+        throw new CoreCallError('INVALID_ARGUMENT', 'player or room is invalid')
+      }
+      const roomCode = room || 'U/7K2M-9Q4X-W6RT-1D8P'
+      next.running = true
+      next.port = 38521
+      next.profile = player
+      next.room = roomCode
+      next.phase = command === 'terracotta_join' ? 'guest-ok' : 'host-ok'
+      next.url = command === 'terracotta_join' ? '127.0.0.1' : undefined
+      next.type = command === 'terracotta_join' ? 2 : 1
+      next.profiles = [{ name: player, kind: command === 'terracotta_join' ? 'LOCAL' : 'HOST', machine_id: 'preview' }]
+      next.state = { room: { id: roomCode }, url: next.url, type: next.type }
+    } else if (command === 'terracotta_reset') {
+      next.running = true
+      next.phase = 'waiting'
+      next.room = ''
+      next.profiles = []
+      delete next.url
+      delete next.type
+      delete next.state
+    } else if (command === 'terracotta_stop') {
+      next.running = false
+      next.phase = 'idle'
+      next.port = 0
+      next.room = ''
+      next.profiles = []
+      delete next.url
+      delete next.type
+      delete next.state
+    }
+    if (canUseStorage()) {
+      window.localStorage.setItem(PREVIEW_TERRACOTTA_KEY, JSON.stringify(next))
+    }
+    return next as T
   }
   if (command === 'accounts_status') {
     return previewAccountsStatus(current) as T
@@ -3921,8 +5077,8 @@ async function previewCall<T>(command: string, request: Record<string, unknown>)
   }
   if (command === 'java_detect') {
     const candidates = [
-      { path: 'C:\\Users\\Player\\AppData\\Roaming\\.minecraft\\runtime\\java-runtime-epsilon\\bin\\java.exe', version: '25.0.1', major: 25 },
-      { path: 'C:\\Users\\Player\\AppData\\Roaming\\.minecraft\\runtime\\jre-legacy\\bin\\java.exe', version: '1.8.0_51', major: 8 },
+      { path: 'C:\\Users\\Administrator\\AppData\\Roaming\\.minecraft\\runtime\\java-runtime-epsilon\\bin\\java.exe', version: '25.0.1', major: 25 },
+      { path: 'C:\\Users\\Administrator\\AppData\\Roaming\\.minecraft\\runtime\\jre-legacy\\bin\\java.exe', version: '1.8.0_51', major: 8 },
     ]
     const picked = candidates.find((item) => item.path.toLowerCase() === current.javaPath.trim().toLowerCase())
     const unavailable = current.javaPath.includes('missing')
@@ -4046,6 +5202,7 @@ async function previewCall<T>(command: string, request: Record<string, unknown>)
         JSON.stringify({ version: selected, quickPlayMultiplayer, at: Date.now() }),
       )
     }
+    previewRecordJavaLaunch(selected, previewLoadVersions().java)
     previewLaunchVisibleAt = Date.now() + 3600
     return { edition: 'java', version: selected, pid: 4242 } as T
   }
@@ -4064,6 +5221,7 @@ async function previewCall<T>(command: string, request: Record<string, unknown>)
     if (!compatibility.ready) {
       throw new CoreCallError('COMPATIBILITY_LAYER_REQUIRED', `需要先安装兼容层 ${compatibility.runtime.displayName}`)
     }
+    previewRecordBedrockLaunch(selected)
     previewLaunchVisibleAt = Date.now() + 3600
     return {
       edition: 'bedrock',
@@ -4094,6 +5252,242 @@ async function previewCall<T>(command: string, request: Record<string, unknown>)
       files: 14,
       bytes: 2864127,
     } as T
+  }
+  if (command === 'multiplayer_overview') {
+    return previewMultiplayerOverview() as T
+  }
+  if (command === 'multiplayer_room_save') {
+    return previewRoomSave(request as unknown as MultiplayerRoomInput) as T
+  }
+  if (command === 'multiplayer_room_remove') {
+    return previewRoomRemove(String(request.id ?? '')) as T
+  }
+  if (command === 'multiplayer_friend_save') {
+    return previewFriendSave(String(request.name ?? ''), String(request.note ?? '')) as T
+  }
+  if (command === 'multiplayer_friend_remove') {
+    return previewFriendRemove(String(request.name ?? '')) as T
+  }
+  if (command === 'multiplayer_scan_lan') {
+    const port = typeof request.port === 'number' ? request.port : 4445
+    const timeoutMs = typeof request.timeoutMs === 'number' ? request.timeoutMs : 1200
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      throw new CoreCallError('INVALID_ARGUMENT', '端口需在 1 到 65535 之间')
+    }
+    if (!Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > 5000) {
+      throw new CoreCallError('INVALID_ARGUMENT', '扫描时长需在 100 到 5000 毫秒之间')
+    }
+    await new Promise((resolve) => window.setTimeout(resolve, 260))
+    return {
+      rooms: [
+        {
+          id: 'lan-127.0.0.1-54321',
+          name: '小满的生存世界',
+          motd: '小满的生存世界',
+          edition: 'java',
+          source: 'lan',
+          host: '127.0.0.1',
+          address: '127.0.0.1',
+          port: 54321,
+          visibility: 'lan',
+          note: '',
+          createdAt: 0,
+          updatedAt: 0,
+        },
+      ],
+      port,
+      timeoutMs,
+      multicastJoined: true,
+      localAddress: '192.168.1.24',
+    } as T
+  }
+  if (command === 'multiplayer_probe_stun') {
+    const server = typeof request.server === 'string' && request.server ? request.server : 'stun.miwifi.com:3478'
+    const timeoutMs = typeof request.timeoutMs === 'number' ? request.timeoutMs : 2500
+    if (!/^[A-Za-z0-9.\-]+:\d{1,5}$/.test(server)) {
+      throw new CoreCallError('INVALID_ARGUMENT', 'STUN 服务器地址格式应为 主机:端口')
+    }
+    if (!Number.isInteger(timeoutMs) || timeoutMs < 200 || timeoutMs > 8000) {
+      throw new CoreCallError('INVALID_ARGUMENT', '探测超时需在 200 到 8000 毫秒之间')
+    }
+    await new Promise((resolve) => window.setTimeout(resolve, 220))
+    return {
+      server,
+      mappedAddress: '203.0.113.24',
+      mappedPort: 51234,
+      localAddress: '192.168.1.24',
+      localPort: 51234,
+      latencyMs: 24,
+    } as T
+  }
+  if (command === 'server_cores') {
+    return {
+      cores: [
+        { id: 'vanilla', name: '原版 Vanilla', group: '原版与插件服', description: 'Mojang 官方服务端，最接近原版的生存体验', mods: false, plugins: false, loader: false },
+        { id: 'paper', name: 'Paper', group: '原版与插件服', description: '高兼容插件服务端，性能优化完善', mods: false, plugins: true, loader: false },
+        { id: 'fabric', name: 'Fabric', group: '模组服（加载器）', description: '轻量模组加载器，启动快、更新快', mods: true, plugins: false, loader: true },
+        { id: 'forge', name: 'Forge', group: '模组服（加载器）', description: '经典模组加载器，模组生态最大', mods: true, plugins: false, loader: true },
+        { id: 'neoforge', name: 'NeoForge', group: '模组服（加载器）', description: 'Forge 社区继任者，适合新版模组服', mods: true, plugins: false, loader: true },
+        { id: 'velocity', name: 'Velocity', group: '群组代理', description: 'PaperMC 现代群组代理，连接多个子服', mods: false, plugins: true, loader: false },
+      ],
+    } as T
+  }
+  if (command === 'server_versions') {
+    const coreId = String(request.core ?? 'vanilla')
+    const mcVersion = String(request.mcVersion ?? '')
+    if (coreId === 'fabric' || coreId === 'forge' || coreId === 'neoforge') {
+      if (!mcVersion) return { core: coreId, mcVersion, loaderCore: true, versions: [] } as T
+      return {
+        core: coreId,
+        mcVersion,
+        loaderCore: true,
+        versions: coreId === 'fabric'
+          ? [{ version: '0.20.1', label: '0.20.1', stable: true }]
+          : coreId === 'forge'
+            ? [{ version: '68.0.4', label: `${mcVersion}-68.0.4`, stable: true }]
+            : [{ version: '26.4.1.7-beta', label: '26.4.1.7-beta', stable: true }],
+      } as T
+    }
+    return {
+      core: coreId,
+      mcVersion,
+      loaderCore: false,
+      versions: [
+        { version: '26.4.1', label: '26.4.1', stable: true },
+        { version: '1.21.11', label: '1.21.11', stable: true },
+        { version: '1.21.4', label: '1.21.4', stable: true },
+        { version: '1.20.6', label: '1.20.6', stable: true },
+        { version: '1.20.1', label: '1.20.1', stable: true },
+      ],
+    } as T
+  }
+  if (command === 'server_inspect') {
+    const coreId = String(request.core ?? 'vanilla')
+    const mcVersion = String(request.mcVersion ?? '26.4.1')
+    const version = String(request.version ?? '') || (coreId === 'fabric' ? '0.20.1' : coreId === 'forge' ? '68.0.4' : coreId === 'neoforge' ? '26.4.1.7-beta' : mcVersion)
+    const loader = coreId === 'fabric' || coreId === 'forge' || coreId === 'neoforge'
+    const id = loader ? `${coreId}-${mcVersion}-${version}` : `${coreId}-${mcVersion}`
+    const kind = loader ? coreId : 'jar'
+    return {
+      id,
+      installed: false,
+      eulaAccepted: false,
+      directory: `.minecraft-Java/servers/${id}`,
+      info: {
+        id, core: coreId, coreName: coreId === 'vanilla' ? 'Vanilla' : coreId, mcVersion, version, kind,
+        javaMajor: mcVersion.startsWith('26.') ? 25 : 21, fileName: 'server.jar',
+        downloadUrl: '', downloadSha1: '', downloadSha256: '',
+        downloadSize: kind === 'jar' ? 55765464 : 0,
+        installerUrl: loader ? 'https://example.invalid/installer.jar' : '',
+        installerSize: loader ? 5508164 : 0, installerFileName: loader ? `${coreId}-installer.jar` : '', launchArgsFile: '',
+      },
+    } as T
+  }
+  if (command === 'server_install') {
+    const inspected = await previewCall<ServerInspectResult>('server_inspect', request)
+    await new Promise((resolve) => window.setTimeout(resolve, 500))
+    const id = inspected.id
+    return {
+      id, kind: inspected.info.kind === 'jar' ? 'vanilla' : inspected.info.kind, core: inspected.info.core,
+      coreName: inspected.info.coreName, mcVersion: inspected.info.mcVersion, loaderVersion: inspected.info.version,
+      supported: true, directory: inspected.directory, jarInstalled: true, downloaded: true, jarPath: `${inspected.directory}/server.jar`,
+      jarBytes: inspected.info.downloadSize || 55765464, eulaAccepted: inspected.eulaAccepted, configPath: `${inspected.directory}/server.properties`,
+      eulaPath: `${inspected.directory}/eula.txt`, running: false, pid: null, startedAt: null, port: 25565,
+      localAddress: '127.0.0.1', address: '127.0.0.1:25565',
+      properties: { port: 25565, motd: 'A Minecraft Server', maxPlayers: 20, viewDistance: 10, simulationDistance: 10, difficulty: 'easy', gamemode: 'survival', onlineMode: true, pvp: true, allowNether: true, whiteList: false, levelName: 'world' },
+      logPath: `${inspected.directory}/logs/acl-console.log`, logTail: '', backups: [], requiredJavaMajor: inspected.info.javaMajor,
+      backupRetention: 5, directoryBytes: inspected.info.downloadSize, serverDirectory: inspected.directory, info: inspected.info,
+    } as T
+  }
+  if (command === 'server_list') {
+    return { servers: [] } as T
+  }
+  if (command === 'server_status') {
+    return previewServerStatus(String(request.id ?? '')) as T
+  }
+  if (command === 'server_prepare') {
+    const id = String(request.id ?? '')
+    previewRequireJavaVersion(id)
+    if (previewServerKind(id) !== 'vanilla') {
+      throw new CoreCallError('SERVER_LOADER_UNSUPPORTED', 'Fabric、Forge、NeoForge 与 Quilt 服务端将在后续版本接入')
+    }
+    await new Promise((resolve) => window.setTimeout(resolve, 220))
+    const servers = previewLoadServers()
+    const record = previewServerRecord(servers, id)
+    const downloaded = !record.jarInstalled
+    record.jarInstalled = true
+    servers[id] = record
+    previewSaveServers(servers)
+    return { ...previewBuildServerStatus(id, record), downloaded } as T
+  }
+  if (command === 'server_configure') {
+    return previewServerConfigure(request as unknown as ServerConfigureInput) as T
+  }
+  if (command === 'server_start') {
+    const id = String(request.id ?? '')
+    previewRequireJavaVersion(id)
+    if (previewServerKind(id) !== 'vanilla') {
+      throw new CoreCallError('SERVER_LOADER_UNSUPPORTED', 'Fabric、Forge、NeoForge 与 Quilt 服务端将在后续版本接入')
+    }
+    const servers = previewLoadServers()
+    const record = previewServerRecord(servers, id)
+    if (record.running) {
+      throw new CoreCallError('SERVER_ALREADY_RUNNING', '服务端已经在运行中')
+    }
+    if (!record.eulaAccepted && !request.acceptEula) {
+      throw new CoreCallError('EULA_NOT_ACCEPTED', '需要先同意 Minecraft EULA 并保存配置')
+    }
+    record.eulaAccepted = true
+    record.jarInstalled = true
+    await new Promise((resolve) => window.setTimeout(resolve, 200))
+    record.running = true
+    record.pid = 4400 + previewIdCounter++
+    record.startedAt = Math.floor(Date.now() / 1000)
+    record.logTail = [
+      `[12:00:00] [Server thread/INFO]: Starting minecraft server version ${id}`,
+      '[12:00:00] [Server thread/INFO]: Loading properties',
+      `[12:00:00] [Server thread/INFO]: Starting Minecraft server on *:${record.properties.port}`,
+      '[12:00:01] [Server thread/INFO]: Preparing level "' + record.properties.levelName + '"',
+      '[12:00:01] [Server thread/INFO]: Done (0.842s)! For help, type "help"',
+    ].join('\n')
+    servers[id] = record
+    previewSaveServers(servers)
+    return { ...previewBuildServerStatus(id, record), backup: null } as T
+  }
+  if (command === 'server_stop') {
+    const id = String(request.id ?? '')
+    previewRequireJavaVersion(id)
+    const servers = previewLoadServers()
+    const record = previewServerRecord(servers, id)
+    if (!record.running) {
+      throw new CoreCallError('SERVER_NOT_RUNNING', '服务端当前没有运行')
+    }
+    const pid = record.pid
+    record.running = false
+    record.pid = null
+    record.logTail = `${record.logTail}\n[12:05:00] [Server thread/INFO]: Stopping the server`.trim()
+    servers[id] = record
+    previewSaveServers(servers)
+    return { id, pid, stopped: true } as T
+  }
+  if (command === 'server_backup') {
+    const id = String(request.id ?? '')
+    previewRequireJavaVersion(id)
+    const servers = previewLoadServers()
+    const record = previewServerRecord(servers, id)
+    const now = Date.now()
+    const seconds = Math.floor(now / 1000)
+    const backup: ServerBackup = {
+      name: `backup-${seconds}-${previewIdCounter++}.tar`,
+      bytes: 7340032,
+      path: `ACL/.minecraft-Java/servers/${id}/backups/backup-${seconds}.tar`,
+      files: 12,
+      createdAt: seconds,
+    }
+    record.backups = [backup, ...record.backups].slice(0, 5)
+    servers[id] = record
+    previewSaveServers(servers)
+    return { id, created: true, backup, backups: record.backups } as T
   }
   if (command === 'java_verify') {
     const id = String(request.id ?? '')
@@ -4310,6 +5704,20 @@ const coreErrorCodeMessagesEn: Record<string, string> = {
   JAVA_RUNTIME_UNAVAILABLE: 'No compatible Java runtime is available',
   JAVA_RUNTIME_VERIFY_FAILED: 'Java runtime verification failed',
   JAVA_PATH_MISMATCH: 'The selected Java does not match this game version',
+  FRIEND_AUTH_FAILED: 'ACL account verification failed. Sign in again.',
+  FRIEND_ACCOUNT_NOT_FOUND: 'That ACL account does not exist',
+  FRIEND_ALREADY_ADDED: 'That user is already your friend',
+  FRIEND_GAME_NOT_RUNNING: 'The game is not running yet',
+  FRIEND_INVITE_NOT_FOUND: 'The invitation has expired or does not exist',
+  FRIEND_JOIN_REQUEST_NOT_FOUND: 'The join request no longer exists',
+  FRIEND_NOT_FRIEND: 'That user is not your friend',
+  FRIEND_REQUEST_EXISTS: 'A friend request is already pending',
+  FRIEND_REQUEST_NOT_FOUND: 'The friend request no longer exists',
+  FRIEND_ROOM_REQUIRED: 'Create or join a room first',
+  FRIEND_SELF: 'You cannot add yourself',
+  FRIEND_STORAGE_FAILED: 'Could not save friend data',
+  LOBBY_STORAGE_FAILED: 'Could not save lobby data',
+  MULTIPLAYER_STORAGE_FAILED: 'Could not save multiplayer data',
   INTERNAL_ERROR: 'Internal error. Please restart the launcher and try again.',
   CORE_ERROR: 'Operation failed. Please try again.',
 }
@@ -4414,8 +5822,27 @@ export async function refreshAccounts(): Promise<void> {
 }
 
 function previewUpdateResult(channel: UpdateChannel): AppUpdateResult {
-  return updateResult('not-configured', channel, bootstrapInfo.value?.version ?? '', {
-    message: '开源版请前往 GitHub 仓库的 Releases 页面获取更新',
+  const currentVersion = bootstrapInfo.value?.version ?? ''
+  const offline = !isOnline.value
+  if (offline) {
+    return updateResult('offline', channel, currentVersion, { message: '当前无网络' })
+  }
+  let available = false
+  if (canUseStorage()) {
+    available = window.localStorage.getItem('acl.preview.updateAvailable') === '1'
+  }
+  if (available) {
+    return updateResult('update-available', channel, currentVersion, {
+      latestVersion: channel === 'beta' ? '0.1.0-beta.1' : '0.1.0',
+      notes: channel === 'beta' ? '测试通道预览' : '问题修复',
+      publishedAt: '2026-12-20',
+      message: channel === 'beta' ? '发现新版本 0.1.0-beta.1' : '发现新版本 0.1.0',
+    })
+  }
+  return updateResult('up-to-date', channel, currentVersion, {
+    latestVersion: currentVersion,
+    publishedAt: '2026-12-20',
+    message: '当前已是最新版本',
   })
 }
 
@@ -4495,8 +5922,12 @@ export async function checkAppUpdate(
 }
 
 async function hydrateSecondaryState(): Promise<void> {
-  const compatResult = await callCore<BedrockCompatibility>('bedrock_compatibility').catch((): BedrockCompatibility | null => null)
+  const [compatResult, friendResult] = await Promise.all([
+    callCore<BedrockCompatibility>('bedrock_compatibility').catch((): BedrockCompatibility | null => null),
+    callCore<FriendsOverview>('friend_overview').catch((): FriendsOverview => emptyFriendsOverview()),
+  ])
   bedrockCompatibility.value = compatResult
+  friendsOverview.value = friendResult
   if (compatResult && compatResult.compatible && compatResult.installed && !compatResult.native) {
     void autoUpdateBedrockRuntime(false)
   }
@@ -4607,6 +6038,79 @@ export async function notifyAppReady(): Promise<void> {
   await invoke('app_ready').catch(() => undefined)
 }
 
+const PREVIEW_WALLPAPER_KEY = 'acl.preview.customWallpaper'
+export const customWallpaper = ref('')
+
+function previewWallpaperValid(value: unknown): value is string {
+  return typeof value === 'string' && (value === '' || previewValidBackground(value))
+}
+
+export async function loadCustomWallpaper(): Promise<string> {
+  let wall = ''
+  if (!isTauriRuntime()) {
+    try {
+      const parsed = JSON.parse(window.localStorage.getItem(PREVIEW_WALLPAPER_KEY) || '""')
+      if (previewWallpaperValid(parsed)) wall = parsed
+    } catch {
+      wall = ''
+    }
+  } else {
+    try {
+      const loaded = await invoke<string | null>('wallpaper_load')
+      if (previewWallpaperValid(loaded)) wall = loaded
+    } catch {
+      wall = ''
+    }
+    // Migrate an old wallpaper stored inside core config to the standalone file.
+    if (!wall && config.value.backgroundImage && previewValidBackground(config.value.backgroundImage)) {
+      const legacy = config.value.backgroundImage
+      try {
+        await invoke<boolean>('wallpaper_save', { data: legacy })
+        wall = legacy
+        void updateConfig({ backgroundImage: '' }).catch(() => undefined)
+      } catch {
+        wall = legacy
+      }
+    }
+  }
+  customWallpaper.value = wall
+  return wall
+}
+
+export async function saveCustomWallpaper(data: string): Promise<void> {
+  if (!previewValidBackground(data) && data !== '') {
+    throw new CoreCallError('INVALID_ARGUMENT', 'backgroundImage must be a PNG, JPEG or WebP data URL up to 2 MB')
+  }
+  if (!isTauriRuntime()) {
+    if (data) {
+      window.localStorage.setItem(PREVIEW_WALLPAPER_KEY, JSON.stringify(data))
+    } else {
+      window.localStorage.removeItem(PREVIEW_WALLPAPER_KEY)
+    }
+    customWallpaper.value = data
+    return
+  }
+  if (!data) {
+    await invoke<boolean>('wallpaper_clear')
+    customWallpaper.value = ''
+    return
+  }
+  await invoke<boolean>('wallpaper_save', { data })
+  customWallpaper.value = data
+}
+
+export async function clearCustomWallpaper(): Promise<void> {
+  await saveCustomWallpaper('')
+}
+
+export async function getLobbyRoomPolicy(roomCode: string): Promise<{ roomCode: string; premiumOnly: boolean; shared: boolean }> {
+  return callCore<{ roomCode: string; premiumOnly: boolean; shared: boolean }>('lobby_room_policy_get', { roomCode })
+}
+
+export async function setLobbyRoomPolicy(roomCode: string, premiumOnly: boolean): Promise<{ roomCode: string; premiumOnly: boolean; shared: boolean }> {
+  return callCore<{ roomCode: string; premiumOnly: boolean; shared: boolean }>('lobby_room_policy_set', { roomCode, premiumOnly })
+}
+
 export async function updateConfig(
   patch: Partial<
     Pick<
@@ -4632,6 +6136,9 @@ export async function updateConfig(
       | 'windowMode'
       | 'windowWidth'
       | 'windowHeight'
+      | 'bedrockWindowMode'
+      | 'bedrockWindowWidth'
+      | 'bedrockWindowHeight'
       | 'verifyBeforeLaunch'
       | 'edition'
       | 'startupEdition'
@@ -4651,6 +6158,7 @@ export async function updateConfig(
       | 'oauthClientId'
       | 'javaDir'
       | 'bedrockDir'
+      | 'bedrockDataDir'
       | 'runtimeDir'
       | 'theme'
       | 'backgroundImage'
@@ -4663,7 +6171,7 @@ export async function updateConfig(
   if (patch.minimizeOnClose !== undefined) {
     await syncWindowBehavior(result.config.minimizeOnClose)
   }
-  if (patch.javaDir !== undefined || patch.bedrockDir !== undefined || patch.runtimeDir !== undefined) {
+  if (patch.javaDir !== undefined || patch.bedrockDir !== undefined || patch.bedrockDataDir !== undefined || patch.runtimeDir !== undefined) {
     bootstrapInfo.value = await callCore<BootstrapData>('app_bootstrap')
     await Promise.all([refreshVersions('java'), refreshVersions('bedrock'), refreshBedrockCompatibility()])
   } else if (patch.versionIsolation !== undefined || patch.versionIsolationMode !== undefined) {
@@ -4764,6 +6272,7 @@ export async function installJavaVersion(
     }
   }
   delete javaInstallProgress.value[id]
+  resetProgressSpeed(`java:${id}`)
   if (!isTauriRuntime()) {
     javaInstallProgress.value = {
       ...javaInstallProgress.value,
@@ -4803,11 +6312,12 @@ export function javaInstallTaskTitle(task: Pick<JavaInstallTask, 'id' | 'loader'
 
 const DOWNLOAD_BUSY_MESSAGE = '当前已有下载任务进行中，请等待完成或取消后再试'
 
-function ensureDownloadSlot(allowed: 'java' | 'bedrock' | 'resource'): void {
+function ensureDownloadSlot(allowed: 'java' | 'bedrock' | 'resource' | 'terracotta'): void {
   const busy =
     (allowed !== 'java' && (javaInstallTask.value?.status === 'running' || Boolean(pendingJavaInstallCancel))) ||
-    (allowed !== 'bedrock' && Boolean(activeBedrockInstallId.value)) ||
-    (allowed !== 'resource' && Boolean(resourceInstallTask.value))
+    (allowed !== 'bedrock' && (Boolean(activeBedrockInstallId.value) || Boolean(pendingBedrockInstallCancel))) ||
+    (allowed !== 'resource' && Boolean(resourceInstallTask.value)) ||
+    (allowed !== 'terracotta' && Boolean(terracottaInstallProgress.value))
   if (busy) {
     throw new CoreCallError('INSTALL_BUSY', DOWNLOAD_BUSY_MESSAGE)
   }
@@ -4817,12 +6327,12 @@ export async function startJavaInstall(
   id: string,
   options?: { loader?: JavaLoader | 'vanilla'; loaderVersion?: string; refreshLoader?: boolean },
 ): Promise<InstallSummary> {
-  ensureDownloadSlot('java')
-  if (javaInstallTask.value?.status === 'running' || pendingJavaInstallCancel) {
-    throw new CoreCallError('INSTALL_BUSY', DOWNLOAD_BUSY_MESSAGE)
-  }
   if (pendingJavaInstallCancel) {
     await pendingJavaInstallCancel
+  }
+  ensureDownloadSlot('java')
+  if (javaInstallTask.value?.status === 'running') {
+    throw new CoreCallError('INSTALL_BUSY', DOWNLOAD_BUSY_MESSAGE)
   }
   javaInstallRequestSequence += 1
   const requestId = `java-install-${javaInstallRequestSequence}`
@@ -4905,12 +6415,29 @@ export function cancelJavaInstall(): void {
   }
   cancelledJavaInstallRequests.add(task.requestId)
   javaInstallTask.value = null
-  showAppToast('已取消下载')
-  const wait = callCore<{ cancelled: boolean; finished: boolean }>('java_install_cancel', {})
-    .then(async () => {
-      await refreshVersions('java').catch(() => undefined)
-    })
-    .catch(() => undefined)
+  showAppToast('正在取消并清理本次下载的全部文件')
+  const cancelledId = task.id
+  const wait = (async () => {
+    // The core kills the installer process tree, removes every version created
+    // by this task and every file this task downloaded.  Keep the slot locked
+    // until that cleanup actually reports finished instead of letting the next
+    // install hit a stale busy flag.
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      try {
+        const result = await callCore<{ cancelled: boolean; finished: boolean }>('java_install_cancel', {})
+        if (result.finished) break
+      } catch {
+        break
+      }
+    }
+    resetProgressSpeed(`java:${cancelledId}`)
+    if (javaInstallProgress.value[cancelledId]) {
+      const next = { ...javaInstallProgress.value }
+      delete next[cancelledId]
+      javaInstallProgress.value = next
+    }
+    await refreshVersions('java').catch(() => undefined)
+  })()
   pendingJavaInstallCancel = wait
   void wait.finally(() => {
     if (pendingJavaInstallCancel === wait) {
@@ -4935,6 +6462,9 @@ export async function confirmQuitDuringDownload(): Promise<void> {
       delete nextProgress[bedrockId]
       bedrockInstallProgress.value = nextProgress
     }
+    bedrockInstallLastProgress.value = null
+    bedrockInstallLastSummary.value = null
+    bedrockInstallDialogOpen.value = false
     activeBedrockInstallId.value = ''
     await callCore<{ cancelled: boolean; finished: boolean }>('bedrock_install_cancel', {}).catch(() => undefined)
   }
@@ -5010,6 +6540,30 @@ export async function pickFiles(options: { title?: string; extensions?: string[]
 export async function bedrockCapeSelect(id: string): Promise<{ config: AclConfig; bedrockCapeId: string; synced: boolean }> {
   const result = await callCore<{ config: AclConfig; bedrockCapeId: string; synced: boolean }>('bedrock_cape_select', { id })
   config.value = { ...config.value, ...result.config }
+  return result
+}
+
+export async function saveBedrockSkin(skin: SkinInfo): Promise<{ synced: boolean; message: string }> {
+  const dataUrl = await loadSkinTextureDataUrl(skin.texture)
+  const result = await callCore<{ config: AclConfig; saved: boolean; synced: boolean }>('bedrock_skin_save', {
+    id: skin.id,
+    dataUrl,
+    model: skin.model === 'slim' ? 'slim' : 'wide',
+  })
+  config.value = { ...config.value, ...result.config }
+  return { synced: Boolean(result.synced), message: result.synced ? '基岩版皮肤包已生成，启动基岩版后可在更衣室选择 ACL Local Skin' : '已保存基岩版皮肤，启动基岩版时自动生成皮肤包' }
+}
+
+export async function clearBedrockSkin(): Promise<void> {
+  const result = await callCore<{ config: AclConfig }>('bedrock_skin_save', {})
+  config.value = { ...config.value, ...result.config }
+}
+
+export async function selectBedrockSkin(skin: SkinInfo): Promise<{ synced: boolean; message: string }> {
+  const result = await saveBedrockSkin(skin)
+  if (result.message) {
+    // 让调用方决定是否展示提示
+  }
   return result
 }
 
@@ -5456,8 +7010,7 @@ async function previewBedrockResources(params: { category?: 'mods' | 'textures' 
     items.splice(0, items.length, ...filtered)
   }
   const sorted = sortBedrockResourceItems(items, sort)
-  const pagePattern = new RegExp('page/(\\d+)/', 'g')
-  const pageNumbers = Array.from(html.matchAll(pagePattern)).map((match) => Number(match[1])).filter((value) => Number.isFinite(value) && value > 0)
+  const pageNumbers = Array.from(html.matchAll(/page\/(\d+)\//g)).map((match) => Number(match[1])).filter((value) => Number.isFinite(value) && value > 0)
   const parsedPages = Math.max(1, ...pageNumbers)
   const pages = parsedPages > 1 ? parsedPages : page + 1
   const total = parsedPages > 1 ? (pages - 1) * 10 + sorted.length : sorted.length
@@ -5711,6 +7264,9 @@ export async function installBedrockGame(
   if (activeBedrockInstallId.value) {
     throw new CoreCallError('INSTALL_BUSY', DOWNLOAD_BUSY_MESSAGE)
   }
+  if (pendingBedrockInstallCancel) {
+    await pendingBedrockInstallCancel
+  }
   activeBedrockInstallId.value = id
   bedrockInstallDialogOpen.value = true
   bedrockInstallLastSummary.value = null
@@ -5731,57 +7287,14 @@ export async function installBedrockGame(
     [id]: initialProgress,
   }
   try {
-    const summary = await callCore<BedrockInstallSummary>('bedrock_game_install', { id, refresh, source })
-    if (summary.storeInstall && !summary.installed) {
-      const current = bedrockInstallProgress.value[id]
-      const storeProgress: BedrockInstallProgress = {
-        ...(current ?? initialProgress),
-        phase: 'store',
-        percent: 0,
-        speedBytesPerSecond: 0,
-        label: '等待 Microsoft Store 安装',
+    const installCall = { done: false }
+    activeBedrockInstallCall = installCall
+    const summary = await callCore<BedrockInstallSummary>('bedrock_game_install', { id, refresh, source }).finally(() => {
+      installCall.done = true
+      if (activeBedrockInstallCall === installCall) {
+        activeBedrockInstallCall = null
       }
-      bedrockInstallProgress.value = {
-        ...bedrockInstallProgress.value,
-        [id]: storeProgress,
-      }
-      bedrockInstallLastProgress.value = storeProgress
-      const deadline = Date.now() + 6 * 60 * 1000
-      let cancelled = false
-      while (Date.now() < deadline) {
-        if (activeBedrockInstallId.value !== id) {
-          cancelled = true
-          break
-        }
-        await new Promise((resolve) => window.setTimeout(resolve, 2500))
-        if (activeBedrockInstallId.value !== id) {
-          cancelled = true
-          break
-        }
-        try {
-          await refreshVersions('bedrock')
-        } catch {
-          continue
-        }
-        const entry = versions.value.bedrock.find((item) => item.id === id)
-        if (entry && entry.hasExecutable === true) {
-          summary.installed = true
-          break
-        }
-      }
-      if (!summary.installed) {
-        summary.message = cancelled
-          ? '已取消等待 Microsoft Store 安装'
-          : summary.message || '请在 Microsoft Store 完成安装后重试'
-      }
-      if (cancelled) {
-        if (bedrockInstallProgress.value[id]) {
-          const nextProgress = { ...bedrockInstallProgress.value }
-          delete nextProgress[id]
-          bedrockInstallProgress.value = nextProgress
-        }
-      }
-    }
+    })
     await refreshVersions('bedrock')
     if (summary.installed && config.value.autoSelectAfterInstall && versions.value.bedrock.some((item) => item.id === id)) {
       await selectVersion('bedrock', id)
@@ -5808,20 +7321,31 @@ export async function installBedrockGame(
     bedrockInstallLastSummary.value = summary
     return summary
   } catch (cause) {
-    const cancelled = cause instanceof CoreCallError && cause.code === 'CANCELLED'
+    const cancelled =
+      (cause instanceof CoreCallError && cause.code === 'CANCELLED') ||
+      (cause instanceof Error && cause.message === 'download cancelled')
+    const userCancelled = cancelled && !bedrockInstallDialogOpen.value
     const previous = bedrockInstallLastProgress.value ?? initialProgress
     const message = cause instanceof Error ? cause.message : String(cause)
-    bedrockInstallLastProgress.value = {
-      ...previous,
-      phase: cancelled ? 'cancelled' : 'error',
-      speedBytesPerSecond: 0,
-      label: cancelled ? '已取消安装' : '安装失败',
-      message: cancelled ? undefined : message,
+    if (!userCancelled) {
+      bedrockInstallLastProgress.value = {
+        ...previous,
+        phase: cancelled ? 'cancelled' : 'error',
+        speedBytesPerSecond: 0,
+        label: cancelled ? '已取消安装' : '安装失败',
+        message: cancelled ? undefined : message,
+      }
+    } else {
+      bedrockInstallLastProgress.value = null
+      bedrockInstallLastSummary.value = null
     }
     if (bedrockInstallProgress.value[id]) {
       const nextProgress = { ...bedrockInstallProgress.value }
       delete nextProgress[id]
       bedrockInstallProgress.value = nextProgress
+    }
+    if (cancelled) {
+      await refreshVersions('bedrock').catch(() => undefined)
     }
     throw cause
   } finally {
@@ -5841,26 +7365,35 @@ export async function cancelBedrockGameInstall(id: string): Promise<boolean> {
   if (!cancelId || !activeBedrockInstallId.value) {
     return false
   }
+  const pendingCall = activeBedrockInstallCall
   if (bedrockInstallProgress.value[cancelId]) {
     const nextProgress = { ...bedrockInstallProgress.value }
     delete nextProgress[cancelId]
     bedrockInstallProgress.value = nextProgress
   }
-  if (bedrockInstallLastProgress.value?.id === cancelId) {
-    bedrockInstallLastProgress.value = {
-      ...bedrockInstallLastProgress.value,
-      phase: 'cancelled',
-      speedBytesPerSecond: 0,
-      label: '正在取消安装',
-      message: undefined,
-    }
-  }
+  bedrockInstallLastProgress.value = null
+  bedrockInstallLastSummary.value = null
+  bedrockInstallDialogOpen.value = false
   activeBedrockInstallId.value = ''
-  const result = await callCore<{ cancelled: boolean; finished: boolean }>('bedrock_install_cancel', {})
-  if (bedrockInstallLastProgress.value?.id === cancelId && bedrockInstallLastProgress.value.phase === 'cancelled') {
-    bedrockInstallLastProgress.value = { ...bedrockInstallLastProgress.value, label: '已取消安装' }
-  }
-  return result.cancelled
+  showAppToast('已取消下载')
+  const wait = (async () => {
+    await callCore<{ cancelled: boolean; finished: boolean }>('bedrock_install_cancel', {}).catch(() => undefined)
+    // The core clears its cancel flag when an install job starts. If cancel lands just
+    // before that, keep signalling until the in-flight job actually exits.
+    for (let attempt = 0; attempt < 80 && pendingCall && !pendingCall.done; attempt += 1) {
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 120))
+      await callCore<{ cancelled: boolean; finished: boolean }>('bedrock_install_cancel', {}).catch(() => undefined)
+    }
+    await refreshVersions('bedrock').catch(() => undefined)
+  })()
+  pendingBedrockInstallCancel = wait
+  void wait.finally(() => {
+    if (pendingBedrockInstallCancel === wait) {
+      pendingBedrockInstallCancel = null
+    }
+  })
+  await wait
+  return true
 }
 
 export async function loadJavaLoaderVersions(
@@ -5993,6 +7526,368 @@ export async function applyMicrosoftCape(capeId: string): Promise<{ profile: Mic
   return { profile: result.profile, message: result.message }
 }
 
+export async function refreshTerracotta(): Promise<TerracottaStatus> {
+  const result = await callCore<TerracottaStatus>('terracotta_status')
+  terracotta.value = result
+  return result
+}
+
+export async function installTerracotta(): Promise<TerracottaStatus> {
+  ensureDownloadSlot('terracotta')
+  if (terracottaInstallProgress.value) {
+    throw new CoreCallError('INSTALL_BUSY', DOWNLOAD_BUSY_MESSAGE)
+  }
+  terracottaInstallProgress.value = {
+    phase: 'checking',
+    percent: 1,
+    downloadedBytes: 0,
+    totalBytes: 0,
+    speedBytesPerSecond: 0,
+    label: '正在检查陶瓦联机组件',
+  }
+  let succeeded = false
+  try {
+    const result = await callCore<TerracottaStatus>('terracotta_install')
+    terracotta.value = result
+    succeeded = true
+    return result
+  } finally {
+    window.setTimeout(() => {
+      terracottaInstallProgress.value = null
+    }, succeeded ? 900 : 250)
+  }
+}
+
+export async function cancelTerracottaInstall(): Promise<void> {
+  try {
+    await callCore<{ cancelled: boolean }>('terracotta_cancel')
+  } catch {
+    // cancel is best-effort; the UI still resets and core cleans partial files when the install task exits
+  }
+  terracottaInstallProgress.value = null
+}
+
+export async function startTerracotta(player: string, room: string): Promise<TerracottaStatus> {
+  const result = await callCore<TerracottaStatus>('terracotta_start', { player, room })
+  terracotta.value = result
+  return result
+}
+
+export async function joinTerracotta(player: string, room: string): Promise<TerracottaStatus> {
+  const result = await callCore<TerracottaStatus>('terracotta_join', { player, room })
+  terracotta.value = result
+  return result
+}
+
+export async function resetTerracotta(): Promise<TerracottaStatus> {
+  const result = await callCore<TerracottaStatus>('terracotta_reset')
+  terracotta.value = result
+  return result
+}
+
+export async function stopTerracotta(): Promise<TerracottaStatus> {
+  const result = await callCore<TerracottaStatus>('terracotta_stop')
+  terracotta.value = result
+  return result
+}
+
+export interface BedrockTunnelStatus {
+  running: boolean
+  role: 'host' | 'guest' | ''
+  roomCode: string
+  hostVirtualIp: string
+  remotePort: number
+  localPort: number
+  transport: string
+  runtimeVersion: string
+  license: string
+  source: string
+  portMappingHint: string
+}
+
+export async function startBedrockTunnel(role: 'host' | 'guest', roomCode: string): Promise<BedrockTunnelStatus> {
+  return callCore<BedrockTunnelStatus>('bedrock_tunnel_start', { role, roomCode })
+}
+
+export async function stopBedrockTunnel(): Promise<BedrockTunnelStatus> {
+  return callCore<BedrockTunnelStatus>('bedrock_tunnel_stop')
+}
+
+export async function refreshBedrockTunnel(): Promise<BedrockTunnelStatus> {
+  return callCore<BedrockTunnelStatus>('bedrock_tunnel_status')
+}
+
+function applyFriendsOverview(result: FriendsOverview): FriendsOverview {
+  if (JSON.stringify(friendsOverview.value) !== JSON.stringify(result)) {
+    friendsOverview.value = result
+  }
+  friendsError.value = ''
+  return friendsOverview.value
+}
+
+export async function refreshFriendsOverview(silent = false): Promise<FriendsOverview> {
+  if (!silent) {
+    friendsLoading.value = true
+  }
+  try {
+    const result = await callCore<FriendsOverview>('friend_overview')
+    const hadAccount = Boolean(friendsOverview.value.account)
+    applyFriendsOverview(result)
+    if (result.sessionExpired && hadAccount) {
+      showAppToast('ACL 账户登录已过期，请重新登录')
+    }
+    return result
+  } catch (cause) {
+    friendsError.value = errorMessage(cause)
+    throw cause
+  } finally {
+    friendsLoading.value = false
+  }
+}
+
+export interface EmailCodeResult {
+  sent: boolean
+  message?: string
+  devCode?: string
+}
+
+export interface AccountSessionInfo {
+  id: string
+  current?: boolean
+  user_agent?: string
+  created_at?: string
+  last_seen_at?: string
+}
+
+export async function sendFriendEmailCode(email: string, purpose: 'register' = 'register'): Promise<EmailCodeResult> {
+  return callCore<EmailCodeResult>('friend_account_send_code', { email, purpose })
+}
+
+export async function registerFriendAccount(email: string, username: string, password: string): Promise<FriendsOverview> {
+  const result = await callCore<FriendsOverview>('friend_account_register', { email, username, password })
+  return applyFriendsOverview(result)
+}
+
+export async function verifyFriendEmail(email: string, code: string): Promise<FriendsOverview> {
+  const result = await callCore<FriendsOverview>('friend_account_verify_email', { email, code })
+  return applyFriendsOverview(result)
+}
+
+export async function refreshFriendSession(): Promise<FriendsOverview> {
+  const result = await callCore<FriendsOverview>('friend_account_refresh_session')
+  return applyFriendsOverview(result)
+}
+
+export interface LoginChallenge {
+  twoFactorRequired: true
+  challengeToken: string
+  maskedEmail?: string
+  expiresIn?: number
+  devCode?: string
+  message?: string
+}
+
+export function isLoginChallenge(value: unknown): value is LoginChallenge {
+  return Boolean(value && typeof value === 'object' && (value as { twoFactorRequired?: unknown }).twoFactorRequired === true)
+}
+
+export async function loginFriendAccount(identifier: string, password: string): Promise<FriendsOverview | LoginChallenge> {
+  const result = await callCore<FriendsOverview | LoginChallenge>('friend_account_login', { identifier, password })
+  if (isLoginChallenge(result)) {
+    return result
+  }
+  return applyFriendsOverview(result)
+}
+
+export async function verifyFriendLogin2FA(challengeToken: string, code: string): Promise<FriendsOverview> {
+  const result = await callCore<FriendsOverview>('friend_account_login_2fa', { challengeToken, code })
+  return applyFriendsOverview(result)
+}
+
+export async function resendFriendLogin2FA(challengeToken: string): Promise<LoginChallenge> {
+  return callCore<LoginChallenge>('friend_account_login_2fa_resend', { challengeToken })
+}
+
+export interface AccountTwoFactorCodeResult {
+  ok: boolean
+  action: 'enable' | 'disable'
+  maskedEmail?: string
+  expiresIn?: number
+  devCode?: string
+  message?: string
+}
+
+export async function sendFriend2FACode(action: 'enable' | 'disable'): Promise<AccountTwoFactorCodeResult> {
+  return callCore<AccountTwoFactorCodeResult>('friend_account_2fa_code', { action })
+}
+
+export async function enableFriend2FA(code: string): Promise<FriendsOverview> {
+  const result = await callCore<FriendsOverview>('friend_account_2fa_enable', { code })
+  return applyFriendsOverview(result)
+}
+
+export async function disableFriend2FA(code: string): Promise<FriendsOverview> {
+  const result = await callCore<FriendsOverview>('friend_account_2fa_disable', { code })
+  return applyFriendsOverview(result)
+}
+
+export interface AccountDeleteCodeResult {
+  ok: boolean
+  maskedEmail?: string
+  expiresIn?: number
+  devCode?: string
+  message?: string
+}
+
+export async function sendDeleteFriendAccountCode(): Promise<AccountDeleteCodeResult> {
+  return callCore<AccountDeleteCodeResult>('friend_account_delete_code', {})
+}
+
+export async function deleteFriendAccount(password: string, confirmation: string, code: string): Promise<FriendsOverview> {
+  const result = await callCore<FriendsOverview>('friend_account_delete', { password, confirmation, code })
+  return applyFriendsOverview(result)
+}
+
+export async function listFriendSessions(): Promise<AccountSessionInfo[]> {
+  const result = await callCore<{ sessions?: AccountSessionInfo[]; items?: AccountSessionInfo[] }>('friend_account_sessions')
+  if (Array.isArray(result.items)) return result.items
+  return Array.isArray(result.sessions) ? result.sessions : []
+}
+
+export async function revokeFriendSession(sessionId: string): Promise<void> {
+  await callCore<{ ok: boolean }>('friend_account_session_revoke', { sessionId })
+}
+
+export async function changeFriendPassword(currentPassword: string, newPassword: string): Promise<string> {
+  const result = await callCore<{ message?: string }>('friend_account_password_change', { currentPassword, newPassword })
+  return result.message ?? '密码已更新'
+}
+
+export async function resetFriendPassword(token: string, newPassword: string): Promise<string> {
+  const result = await callCore<{ message?: string }>('friend_account_password_reset', { token, newPassword })
+  return result.message ?? '密码已重置'
+}
+
+export async function logoutFriendAccount(): Promise<FriendsOverview> {
+  const cleanup: Promise<unknown>[] = []
+  if (hostedLobbyRoomId.value) {
+    cleanup.push(removeLobbyRoom(hostedLobbyRoomId.value).catch(() => undefined))
+  }
+  await Promise.all(cleanup)
+  if (terracottaIsActive(terracotta.value)) {
+    await stopTerracotta().catch(() => undefined)
+  }
+  if (lastServerStatus.value?.running) {
+    await stopServer(lastServerStatus.value.id).catch(() => undefined)
+  }
+  const result = await callCore<FriendsOverview>('friend_account_logout')
+  hostedLobbyRoomId.value = ''
+  hostedLobbyServerId.value = ''
+  lobbyOverview.value = { ...lobbyOverview.value, loggedIn: false, account: null }
+  return applyFriendsOverview(result)
+}
+
+export async function renameFriendAccount(username: string): Promise<FriendsOverview> {
+  const result = await callCore<FriendsOverview>('friend_account_rename', { username })
+  return applyFriendsOverview(result)
+}
+
+export async function setFriendAccountAvatar(avatar: string): Promise<FriendsOverview> {
+  const result = await callCore<FriendsOverview>('friend_account_set_avatar', { avatar })
+  return applyFriendsOverview(result)
+}
+
+export async function linkFriendMicrosoft(): Promise<FriendsOverview> {
+  const result = await callCore<FriendsOverview>('friend_account_link_microsoft')
+  return applyFriendsOverview(result)
+}
+
+export async function unlinkFriendMicrosoft(microsoftId?: string): Promise<FriendsOverview> {
+  const payload = microsoftId ? { microsoftId } : {}
+  const result = await callCore<FriendsOverview>('friend_account_unlink_microsoft', payload)
+  return applyFriendsOverview(result)
+}
+
+export async function addFriendByAclId(aclId: string): Promise<FriendsOverview> {
+  const result = await callCore<FriendsOverview>('friend_add', { aclId })
+  return applyFriendsOverview(result)
+}
+
+export async function respondFriendRequest(requestId: string, accept: boolean): Promise<FriendsOverview> {
+  const result = await callCore<FriendsOverview>('friend_request_respond', { requestId, accept })
+  return applyFriendsOverview(result)
+}
+
+export async function cancelFriendRequest(requestId: string): Promise<FriendsOverview> {
+  const result = await callCore<FriendsOverview>('friend_request_cancel', { requestId })
+  return applyFriendsOverview(result)
+}
+
+export async function removeFriend(aclId: string): Promise<FriendsOverview> {
+  const result = await callCore<FriendsOverview>('friend_remove', { aclId })
+  return applyFriendsOverview(result)
+}
+
+export async function updateFriendMeta(
+  aclId: string,
+  patch: { favorite?: boolean; note?: string },
+): Promise<FriendsOverview> {
+  const result = await callCore<FriendsOverview>('friend_update', { aclId, ...patch })
+  return applyFriendsOverview(result)
+}
+
+export async function createFriendInvite(aclId: string, room: string): Promise<FriendsOverview> {
+  const result = await callCore<FriendsOverview>('friend_invite_create', { aclId, room })
+  return applyFriendsOverview(result)
+}
+
+export async function respondFriendInvite(
+  inviteId: string,
+  accept: boolean,
+): Promise<{ overview: FriendsOverview; invite: FriendInvite | null }> {
+  const result = await callCore<FriendsOverview>('friend_invite_respond', { inviteId, accept })
+  const invite = result.resolvedInvite ?? null
+  applyFriendsOverview(result)
+  return { overview: result, invite }
+}
+
+export async function cancelFriendInvite(inviteId: string): Promise<FriendsOverview> {
+  const result = await callCore<FriendsOverview>('friend_invite_cancel', { inviteId })
+  return applyFriendsOverview(result)
+}
+
+export interface FriendJoinRequestInput {
+  aclId: string
+  edition: Edition
+  versionId: string
+  mcVersion: string
+  loader: string
+  loaderVersion: string
+  modCount: number
+  targetPid?: number
+}
+
+export async function createFriendJoinRequest(input: FriendJoinRequestInput): Promise<FriendsOverview> {
+  const result = await callCore<FriendsOverview>('friend_join_request_create', { ...input })
+  return applyFriendsOverview(result)
+}
+
+export async function respondFriendJoinRequest(
+  requestId: string,
+  accept: boolean,
+  room = '',
+): Promise<{ overview: FriendsOverview; request: FriendJoinRequest | null }> {
+  const result = await callCore<FriendsOverview>('friend_join_request_respond', { requestId, accept, room })
+  const request = result.resolvedJoinRequest ?? null
+  applyFriendsOverview(result)
+  return { overview: result, request }
+}
+
+export async function cancelFriendJoinRequest(requestId: string): Promise<FriendsOverview> {
+  const result = await callCore<FriendsOverview>('friend_join_request_cancel', { requestId })
+  return applyFriendsOverview(result)
+}
+
 export async function removeVersion(edition: Edition, id: string): Promise<RemoveResult> {
   const result = await callCore<RemoveResult>('version_remove', { edition, id })
   config.value = result.config
@@ -6008,10 +7903,10 @@ export async function updateVersionMeta(
   edition: Edition,
   id: string,
   patch: Partial<VersionMeta>,
-): Promise<VersionMeta> {
-  const result = await callCore<{ meta: VersionMeta }>('version_meta_update', { edition, id, ...patch })
+): Promise<{ meta: VersionMeta; versionId: string }> {
+  const result = await callCore<{ meta: VersionMeta; versionId?: string }>('version_meta_update', { edition, id, ...patch })
   await refreshVersions(edition)
-  return result.meta
+  return { meta: result.meta, versionId: result.versionId || id }
 }
 
 export async function exportVersionScript(
@@ -6283,7 +8178,7 @@ export async function prepareLaunch(edition: Edition): Promise<{ ok: boolean; me
 
 export async function launchJava(
   username?: string,
-  options?: { quickPlayMultiplayer?: string; quickPlaySingleplayer?: string },
+  options?: { quickPlayMultiplayer?: string; quickPlaySingleplayer?: string; autoLanHost?: boolean },
 ): Promise<{ ok: boolean; message: string; pid?: number; code?: string }> {
   try {
     const request: Record<string, unknown> = {}
@@ -6297,6 +8192,9 @@ export async function launchJava(
     const quickPlayWorld = options?.quickPlaySingleplayer?.trim()
     if (quickPlayWorld) {
       request.quickPlaySingleplayer = quickPlayWorld
+    }
+    if (options?.autoLanHost) {
+      request.autoLanHost = true
     }
     const result = await callCore<{ version: string; pid: number }>('java_launch', request)
     if (username !== undefined) {
@@ -6331,10 +8229,14 @@ export async function launchWindowStatus(
   return callCore('launch_window_status', { pid, edition })
 }
 
-export async function launchBedrock(uri?: string): Promise<{ ok: boolean; message: string; pid?: number; code?: string }> {
+export async function getLocalNetworkAddress(): Promise<{ address: string; port: number }> {
+  return callCore<{ address: string; port: number }>('network_local_address')
+}
+
+export async function launchBedrock(uri?: string): Promise<{ ok: boolean; message: string; pid?: number; code?: string; joinMode?: string; joinServer?: string }> {
   try {
-    const result = await callCore<{ version: string; pid: number }>('bedrock_launch', uri ? { uri } : {})
-    return { ok: true, message: result.version, pid: result.pid }
+    const result = await callCore<{ version: string; pid: number; joinMode?: string; joinServer?: string }>('bedrock_launch', uri ? { uri } : {})
+    return { ok: true, message: result.version, pid: result.pid, joinMode: result.joinMode, joinServer: result.joinServer }
   } catch (cause) {
     const message = errorMessage(cause)
     const code = cause instanceof CoreCallError ? cause.code : 'CORE_ERROR'
@@ -6348,6 +8250,178 @@ export async function launchBedrock(uri?: string): Promise<{ ok: boolean; messag
       }
     }
     return { ok: false, message, code }
+  }
+}
+
+export async function loadMultiplayerOverview(): Promise<MultiplayerOverview> {
+  return callCore<MultiplayerOverview>('multiplayer_overview')
+}
+
+export async function saveMultiplayerRoom(input: MultiplayerRoomInput): Promise<{ room: MultiplayerRoom; rooms: MultiplayerRoom[] }> {
+  return callCore<{ room: MultiplayerRoom; rooms: MultiplayerRoom[] }>('multiplayer_room_save', { ...input })
+}
+
+export async function removeMultiplayerRoom(id: string): Promise<{ id: string; removed: boolean; rooms: MultiplayerRoom[] }> {
+  return callCore<{ id: string; removed: boolean; rooms: MultiplayerRoom[] }>('multiplayer_room_remove', { id })
+}
+
+export async function saveMultiplayerFriend(name: string, note = ''): Promise<{ friend: MultiplayerFriend; friends: MultiplayerFriend[] }> {
+  return callCore<{ friend: MultiplayerFriend; friends: MultiplayerFriend[] }>('multiplayer_friend_save', { name, note })
+}
+
+export async function removeMultiplayerFriend(name: string): Promise<{ name: string; removed: boolean; friends: MultiplayerFriend[] }> {
+  return callCore<{ name: string; removed: boolean; friends: MultiplayerFriend[] }>('multiplayer_friend_remove', { name })
+}
+
+export async function scanLanWorlds(timeoutMs = 1200): Promise<LanScanResult> {
+  return callCore<LanScanResult>('multiplayer_scan_lan', { timeoutMs })
+}
+
+export async function probeStun(server = ''): Promise<StunProbeResult> {
+  const request = server ? { server } : {}
+  return callCore<StunProbeResult>('multiplayer_probe_stun', request)
+}
+
+export async function fetchServerCores(): Promise<{ cores: ServerCoreInfo[] }> {
+  return callCore<{ cores: ServerCoreInfo[] }>('server_cores')
+}
+
+export async function fetchServerVersions(core: string, mcVersion = '', refresh = false): Promise<{ core: string; mcVersion: string; loaderCore: boolean; versions: ServerVersionEntry[] }> {
+  return callCore<{ core: string; mcVersion: string; loaderCore: boolean; versions: ServerVersionEntry[] }>('server_versions', { core, mcVersion, refresh })
+}
+
+export async function inspectDedicatedServer(core: string, mcVersion: string, version = '', refresh = false): Promise<ServerInspectResult> {
+  return callCore<ServerInspectResult>('server_inspect', { core, mcVersion, version, refresh })
+}
+
+export async function installDedicatedServer(core: string, mcVersion: string, version = '', refresh = false): Promise<DedicatedServerStatus> {
+  const result = await callCore<DedicatedServerStatus>('server_install', { core, mcVersion, version, refresh })
+  lastServerStatus.value = result
+  return result
+}
+
+export async function listDedicatedServers(): Promise<{ servers: DedicatedServerStatus[] }> {
+  return callCore<{ servers: DedicatedServerStatus[] }>('server_list')
+}
+
+export async function fetchServerStatus(id: string): Promise<ServerStatus> {
+  const result = await callCore<ServerStatus>('server_status', { id })
+  lastServerStatus.value = result
+  return result
+}
+
+export async function prepareServer(id: string): Promise<ServerStatus> {
+  const result = await callCore<ServerStatus>('server_prepare', { id })
+  lastServerStatus.value = result
+  return result
+}
+
+export async function configureServer(input: ServerConfigureInput): Promise<ServerStatus> {
+  const result = await callCore<ServerStatus>('server_configure', { ...input })
+  lastServerStatus.value = result
+  return result
+}
+
+export async function startServer(id: string, acceptEula = false): Promise<ServerStatus> {
+  const result = await callCore<ServerStatus>('server_start', { id, acceptEula })
+  lastServerStatus.value = result
+  return result
+}
+
+export async function stopServer(id: string): Promise<{ id: string; pid: number | null; stopped: boolean }> {
+  const result = await callCore<{ id: string; pid: number | null; stopped: boolean }>('server_stop', { id })
+  if (lastServerStatus.value && lastServerStatus.value.id === id) {
+    lastServerStatus.value = { ...lastServerStatus.value, running: false, pid: null, startedAt: null }
+  }
+  return result
+}
+
+let lobbyOverviewTask: Promise<LobbyOverview> | null = null
+
+export async function loadLobbyOverview(): Promise<LobbyOverview> {
+  if (lobbyOverviewTask) {
+    return lobbyOverviewTask
+  }
+  lobbyLoading.value = true
+  lobbyOverviewTask = (async () => {
+    const result = await callCore<LobbyOverview>('lobby_overview')
+    if (JSON.stringify(lobbyOverview.value) !== JSON.stringify(result)) {
+      lobbyOverview.value = result
+    }
+    lobbyLoaded.value = true
+    const me = result.account?.aclId ?? ''
+    const ownRoom = me ? result.rooms.find((room) => !room.id.startsWith('net-') && room.hostAclId === me) : undefined
+    const ownServers = me
+      ? result.servers.filter((server) => !server.id.startsWith('net-') && server.hostAclId === me && !server.official)
+      : []
+    if (ownRoom) {
+      hostedLobbyRoomId.value = ownRoom.id
+    } else if (hostedLobbyRoomId.value && !result.rooms.some((room) => room.id === hostedLobbyRoomId.value)) {
+      hostedLobbyRoomId.value = ''
+    }
+    if (ownServers.length > 0) {
+      if (!ownServers.some((server) => server.id === hostedLobbyServerId.value)) {
+        hostedLobbyServerId.value = ownServers[0].id
+      }
+    } else {
+      hostedLobbyServerId.value = ''
+    }
+    return result
+  })().finally(() => {
+    lobbyOverviewTask = null
+    lobbyLoading.value = false
+  })
+  return lobbyOverviewTask
+}
+
+export async function publishLobbyRoom(input: LobbyRoomInput): Promise<{ room: LobbyRoom; shared: boolean }> {
+  const result = await callCore<{ room: LobbyRoom; rooms: LobbyRoom[]; shared?: boolean }>('lobby_room_publish', { ...input })
+  const remoteRooms = lobbyOverview.value.rooms.filter(
+    (room) => room.id.startsWith('net-') && !result.rooms.some((local) => local.roomCode === room.roomCode),
+  )
+  lobbyOverview.value = { ...lobbyOverview.value, rooms: [...result.rooms, ...remoteRooms] }
+  hostedLobbyRoomId.value = result.room.id
+  return { room: result.room, shared: result.shared !== false }
+}
+
+export async function removeLobbyRoom(id: string): Promise<void> {
+  const result = await callCore<{ id: string; removed: boolean; rooms: LobbyRoom[] }>('lobby_room_remove', { id })
+  const remoteRooms = lobbyOverview.value.rooms.filter(
+    (room) => room.id.startsWith('net-') && !result.rooms.some((local) => local.roomCode === room.roomCode),
+  )
+  lobbyOverview.value = { ...lobbyOverview.value, rooms: [...result.rooms, ...remoteRooms] }
+  if (hostedLobbyRoomId.value === id) {
+    hostedLobbyRoomId.value = ''
+  }
+}
+
+export async function publishLobbyServer(input: LobbyServerInput): Promise<{ server: LobbyServer; shared: boolean }> {
+  const result = await callCore<{ server: LobbyServer; servers: LobbyServer[]; shared?: boolean }>('lobby_server_publish', { ...input })
+  const remoteServers = lobbyOverview.value.servers.filter(
+    (server) =>
+      server.id.startsWith('net-') &&
+      !result.servers.some((local) => local.address === server.address && local.port === server.port),
+  )
+  lobbyOverview.value = { ...lobbyOverview.value, servers: [...result.servers, ...remoteServers] }
+  hostedLobbyServerId.value = result.server.id
+  return { server: result.server, shared: result.shared !== false }
+}
+
+export async function removeLobbyServer(id: string): Promise<void> {
+  const result = await callCore<{ id: string; removed: boolean; servers: LobbyServer[] }>('lobby_server_remove', { id })
+  const remoteServers = lobbyOverview.value.servers.filter(
+    (server) =>
+      server.id.startsWith('net-') &&
+      !result.servers.some((local) => local.address === server.address && local.port === server.port),
+  )
+  const servers = [...result.servers, ...remoteServers]
+  lobbyOverview.value = { ...lobbyOverview.value, servers }
+  if (hostedLobbyServerId.value === id) {
+    const me = lobbyOverview.value.account?.aclId ?? ''
+    const remainingOwn = me
+      ? servers.find((server) => !server.id.startsWith('net-') && server.hostAclId === me && !server.official)
+      : undefined
+    hostedLobbyServerId.value = remainingOwn?.id ?? ''
   }
 }
 
@@ -6370,6 +8444,29 @@ export async function quitApplication(): Promise<void> {
   }
 }
 
+export async function stopNetworkingAndQuit(): Promise<void> {
+  try {
+    if (hostedLobbyRoomId.value) {
+      await removeLobbyRoom(hostedLobbyRoomId.value).catch(() => undefined)
+    }
+    const status = terracotta.value
+    if (terracottaIsActive(status)) {
+      await stopTerracotta().catch(() => undefined)
+    }
+    await stopBedrockTunnel().catch(() => undefined)
+    if (lastServerStatus.value?.running) {
+      await stopServer(lastServerStatus.value.id).catch(() => undefined)
+    }
+  } finally {
+    trayQuitPrompt.value = false
+    await quitApplication()
+  }
+}
+
+export async function backupServer(id: string): Promise<ServerBackupResult> {
+  return callCore<ServerBackupResult>('server_backup', { id })
+}
+
 export async function verifyJavaVersion(id: string): Promise<JavaVerifyResult> {
   return callCore<JavaVerifyResult>('java_verify', { id })
 }
@@ -6378,21 +8475,44 @@ export async function repairJavaVersion(id: string): Promise<VersionRepairResult
   return callCore<VersionRepairResult>('version_repair', { id })
 }
 
+export async function repairVersion(edition: 'java' | 'bedrock', id: string, mode: 'missing' | 'full' = 'missing'): Promise<VersionRepairResult> {
+  return callCore<VersionRepairResult>('version_repair', { id, edition, mode })
+}
+
+export interface VersionImportResult {
+  edition: 'java' | 'bedrock'
+  kind: 'java' | 'bedrock' | 'modpack'
+  id: string
+  ids: string[]
+  message: string
+  warnings: string[]
+}
+
+export async function importGame(path: string, name?: string): Promise<VersionImportResult> {
+  const request: Record<string, unknown> = { path }
+  if (name && name.trim()) request.name = name.trim()
+  const result = await callCore<VersionImportResult>('version_import_game', request)
+  await Promise.all([refreshVersions('java').catch(() => undefined), refreshVersions('bedrock').catch(() => undefined)])
+  return result
+}
+
 export async function ensureJavaRuntime(id?: string): Promise<JavaEnsureResult> {
   return callCore<JavaEnsureResult>('java_ensure', id ? { id } : {})
 }
 
-export async function diagnoseJava(id?: string, exitCode?: number): Promise<JavaDiagnosis> {
+export async function diagnoseJava(id?: string, exitCode?: number, includeLogs?: boolean): Promise<JavaDiagnosis> {
   const request: Record<string, unknown> = {}
   if (id) request.id = id
   if (typeof exitCode === 'number') request.exitCode = exitCode
+  if (includeLogs) request.includeLogs = true
   return callCore<JavaDiagnosis>('java_diagnose', request)
 }
 
-export async function repairJava(id?: string, exitCode?: number): Promise<JavaRepairResult> {
+export async function repairJava(id?: string, exitCode?: number, includeLogs?: boolean): Promise<JavaRepairResult> {
   const request: Record<string, unknown> = {}
   if (id) request.id = id
   if (typeof exitCode === 'number') request.exitCode = exitCode
+  if (includeLogs) request.includeLogs = true
   return callCore<JavaRepairResult>('java_repair', request)
 }
 
@@ -6572,8 +8692,21 @@ export function useAclClient() {
     loaderVersions,
     loaderLoading,
     loaderError,
+    terracotta,
+    terracottaInstallProgress,
+    friendsOverview,
+    friendsLoading,
+    friendsError,
+    lobbyOverview,
+    lobbyLoading,
+    lobbyLoaded,
+    lastServerStatus,
     gameCrash,
     trayQuitPrompt,
+    hostedLobbyRoomId,
+    hostedLobbyServerId,
+    hasActiveNetworking,
+    quitPromptTitle,
     currentSkin,
     offlineSkin,
     currentEdition,
@@ -6640,11 +8773,82 @@ export function useAclClient() {
     importOfflineCape,
     removeOfflineCape,
     bedrockCapeSelect,
+    saveBedrockSkin,
+    clearBedrockSkin,
+    selectBedrockSkin,
     refreshMicrosoftProfile,
     applyMicrosoftSkin,
     applyMicrosoftCape,
+    refreshTerracotta,
+    fetchServerCores,
+    fetchServerVersions,
+    inspectDedicatedServer,
+    installDedicatedServer,
+    listDedicatedServers,
+    fetchServerStatus,
+    configureServer,
+    startServer,
+    stopServer,
+    backupServer,
+    prepareServer,
+    loadMultiplayerOverview,
+    installTerracotta,
+    cancelTerracottaInstall,
+    startTerracotta,
+    joinTerracotta,
+    resetTerracotta,
+    stopTerracotta,
+    startBedrockTunnel,
+    stopBedrockTunnel,
+    refreshBedrockTunnel,
+    loadLobbyOverview,
+    scanLanWorlds,
+    customWallpaper,
+    loadCustomWallpaper,
+    saveCustomWallpaper,
+    clearCustomWallpaper,
+    getLobbyRoomPolicy,
+    setLobbyRoomPolicy,
+    publishLobbyRoom,
+    removeLobbyRoom,
+    publishLobbyServer,
+    removeLobbyServer,
     syncWindowBehavior,
     quitApplication,
+    stopNetworkingAndQuit,
+    refreshFriendsOverview,
+    sendFriendEmailCode,
+    registerFriendAccount,
+    verifyFriendEmail,
+    refreshFriendSession,
+    loginFriendAccount,
+    verifyFriendLogin2FA,
+    resendFriendLogin2FA,
+    sendFriend2FACode,
+    enableFriend2FA,
+    disableFriend2FA,
+    sendDeleteFriendAccountCode,
+    deleteFriendAccount,
+    listFriendSessions,
+    revokeFriendSession,
+    changeFriendPassword,
+    resetFriendPassword,
+    logoutFriendAccount,
+    renameFriendAccount,
+    setFriendAccountAvatar,
+    linkFriendMicrosoft,
+    unlinkFriendMicrosoft,
+    addFriendByAclId,
+    respondFriendRequest,
+    cancelFriendRequest,
+    removeFriend,
+    updateFriendMeta,
+    createFriendInvite,
+    respondFriendInvite,
+    cancelFriendInvite,
+    createFriendJoinRequest,
+    respondFriendJoinRequest,
+    cancelFriendJoinRequest,
     removeVersion,
     getVersionHash,
     updateVersionMeta,
@@ -6672,12 +8876,15 @@ export function useAclClient() {
     prepareLaunch,
     launchJava,
     launchBedrock,
+    getLocalNetworkAddress,
     cancelLaunch,
     launchWindowStatus,
     openExternalUrl,
     openManagedDirectory,
     verifyJavaVersion,
     repairJavaVersion,
+    repairVersion,
+    importGame,
     scanMods,
     loadWorldBackups,
     createWorldBackup,

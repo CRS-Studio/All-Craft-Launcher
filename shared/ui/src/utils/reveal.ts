@@ -18,6 +18,11 @@ export function playStaggerReveal(targets: Element[], options: StaggerRevealOpti
   if (targets.length === 0 || typeof window === 'undefined') {
     return
   }
+  // Hidden or unfocused WebView windows pause animations; starting a reveal there
+  // can leave rows stuck at opacity 0 until the window gets focus again.
+  if (document.visibilityState !== 'visible' || !document.hasFocus()) {
+    return
+  }
   const shell = document.querySelector('.app-shell')
   if (shell?.getAttribute('data-motion') === 'off') {
     return

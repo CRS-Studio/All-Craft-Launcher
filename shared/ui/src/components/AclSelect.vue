@@ -389,7 +389,7 @@ onBeforeUnmount(() => {
 
 .acl-select__menu {
   position: fixed;
-  z-index: 140;
+  z-index: 1100;
   min-width: 132px;
   margin: 0;
   padding: 5px;

@@ -273,32 +273,58 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous_instance, LPSTR comman
   const uint64_t launcher_offset = total_size - sizeof(footer) - payload_total;
   const uint64_t dll_offset = launcher_offset + footer.launcher_size;
 
-  wchar_t local_app_data[MAX_PATH + 1];
-  if (FAILED(SHGetFolderPathW(NULL, CSIDL_LOCAL_APPDATA, NULL, 0, local_app_data))) {
-    CloseHandle(self);
-    show_error(L"启动失败，请重新下载。");
-    return 1;
-  }
   wchar_t directory[32768];
   wchar_t build_id_wide[33];
   for (size_t i = 0; i < 32; ++i) {
     build_id_wide[i] = (wchar_t)(unsigned char)footer.build_id[i];
   }
   build_id_wide[32] = L'\0';
-  const size_t local_length = wcslen(local_app_data);
-  if (local_length + 64 > 32768) {
-    CloseHandle(self);
-    show_error(L"启动失败，请重新下载。");
-    return 1;
+  wchar_t cache_root[32768];
+  DWORD env_length = GetEnvironmentVariableW(L"ACL_PORTABLE_CACHE", cache_root, 32768);
+  if (env_length > 0 && env_length < 32768) {
+    size_t cursor = env_length;
+    wmemcpy(directory, cache_root, cursor);
+    directory[cursor++] = L'\\';
+    const size_t id_length = wcslen(build_id_wide);
+    if (cursor + id_length + 1 > 32768) {
+      CloseHandle(self);
+      show_error(L"启动失败，请重新下载。");
+      return 1;
+    }
+    wmemcpy(directory + cursor, build_id_wide, id_length + 1);
+  } else {
+    const DWORD e_type = GetDriveTypeW(L"E:\\");
+    const int has_e_drive = e_type == DRIVE_FIXED || e_type == DRIVE_REMOVABLE || e_type == DRIVE_RAMDISK;
+    if (has_e_drive) {
+      wmemcpy(cache_root, L"E:\\ACL\\portable", 16);
+    } else {
+      wchar_t local_app_data[MAX_PATH + 1];
+      if (FAILED(SHGetFolderPathW(NULL, CSIDL_LOCAL_APPDATA, NULL, 0, local_app_data))) {
+        CloseHandle(self);
+        show_error(L"启动失败，请重新下载。");
+        return 1;
+      }
+      const size_t local_length = wcslen(local_app_data);
+      if (local_length + 16 > 32768) {
+        CloseHandle(self);
+        show_error(L"启动失败，请重新下载。");
+        return 1;
+      }
+      wmemcpy(cache_root, local_app_data, local_length);
+      wmemcpy(cache_root + local_length, L"\\ACL\\portable", 14);
+    }
+    size_t cursor = wcslen(cache_root);
+    const size_t id_length = wcslen(build_id_wide);
+    if (cursor + id_length + 2 > 32768) {
+      CloseHandle(self);
+      show_error(L"启动失败，请重新下载。");
+      return 1;
+    }
+    directory[0] = L'\0';
+    wmemcpy(directory, cache_root, cursor);
+    directory[cursor++] = L'\\';
+    wmemcpy(directory + cursor, build_id_wide, id_length + 1);
   }
-  wmemcpy(directory, local_app_data, local_length);
-  size_t cursor = local_length;
-  const wchar_t *suffix = L"\\ACL\\portable\\";
-  const size_t suffix_length = wcslen(suffix);
-  wmemcpy(directory + cursor, suffix, suffix_length);
-  cursor += suffix_length;
-  const size_t id_length = wcslen(build_id_wide);
-  wmemcpy(directory + cursor, build_id_wide, id_length + 1);
 
   wchar_t launcher_path[32768];
   wchar_t loader_path[32768];

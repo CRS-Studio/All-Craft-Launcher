@@ -42,13 +42,42 @@
     "BEDROCK_NOT_INSTALLED": 5004,
     "DOWNLOAD_FAILED": 6002,
     "HASH_MISMATCH": 6003,
+    "ROOM_NOT_FOUND": 8001,
+    "FRIEND_NOT_FOUND": 8002,
+    "STUN_FAILED": 8003,
+    "LAN_SCAN_FAILED": 8004,
+    "MULTIPLAYER_STORAGE_FAILED": 8005,
+    "SERVER_NOT_AVAILABLE": 9001,
+    "SERVER_PREPARE_FAILED": 9002,
     "EULA_NOT_ACCEPTED": 9003,
+    "SERVER_ALREADY_RUNNING": 9004,
+    "SERVER_NOT_RUNNING": 9005,
+    "SERVER_START_FAILED": 9006,
+    "SERVER_BACKUP_FAILED": 9007,
     "PORT_UNAVAILABLE": 9008,
+    "SERVER_LOADER_UNSUPPORTED": 9009,
+    "SERVER_STOP_FAILED": 9010,
     "COMPATIBILITY_LAYER_REQUIRED": 5005,
     "COMPATIBILITY_UNSUPPORTED": 5006,
     "COMPATIBILITY_INSTALL_FAILED": 5007,
+    "TERRACOTTA_NOT_INSTALLED": 7001,
+    "TERRACOTTA_INSTALL_FAILED": 7002,
+    "TERRACOTTA_START_FAILED": 7003,
+    "TERRACOTTA_REQUEST_FAILED": 7004,
     "JAVA_RUNTIME_UNAVAILABLE": 5010,
-    "FILES_INCOMPLETE": 5011
+    "FILES_INCOMPLETE": 5011,
+    "FRIEND_NOT_LOGGED_IN": 8100,
+    "FRIEND_ACCOUNT_NOT_FOUND": 8101,
+    "FRIEND_AUTH_FAILED": 8102,
+    "FRIEND_ALREADY_ADDED": 8103,
+    "FRIEND_SELF": 8104,
+    "FRIEND_REQUEST_NOT_FOUND": 8105,
+    "FRIEND_INVITE_NOT_FOUND": 8106,
+    "FRIEND_GAME_NOT_RUNNING": 8107,
+    "FRIEND_ROOM_REQUIRED": 8108,
+    "FRIEND_STORAGE_FAILED": 8109,
+    "FRIEND_REQUEST_EXISTS": 8110,
+    "FRIEND_NOT_FRIEND": 8111
   },
   "events": {
     "system.pong": {
@@ -62,6 +91,42 @@
         "version": "string",
         "pid": "number"
       }
+    },
+    "server.started": {
+      "payload": {
+        "id": "string",
+        "pid": "number",
+        "port": "number"
+      }
+    },
+    "server.stopped": {
+      "payload": {
+        "id": "string",
+        "pid": "number",
+        "stopped": "boolean"
+      }
+    },
+    "terracotta.started": {
+      "payload": {
+        "port": "number",
+        "pid": "number",
+        "version": "string"
+      }
+    },
+    "terracotta.scanning": {
+      "payload": {
+        "player": "string",
+        "room": "string"
+      }
+    },
+    "terracotta.guesting": {
+      "payload": {
+        "player": "string",
+        "room": "string"
+      }
+    },
+    "terracotta.stopped": {
+      "payload": {}
     },
     "java.runtime.progress": {
       "payload": {
@@ -916,6 +981,473 @@
         "launch.started"
       ]
     },
+    "multiplayer.overview": {
+      "cFunction": "acl_multiplayer_overview",
+      "command": "multiplayer_overview",
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "response": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {},
+        "required": [
+          "rooms",
+          "friends",
+          "capabilities",
+          "localAddress",
+          "lanPort"
+        ]
+      },
+      "events": []
+    },
+    "multiplayer.room.save": {
+      "cFunction": "acl_multiplayer_room_save",
+      "command": "multiplayer_room_save",
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "edition": {
+            "enum": [
+              "java",
+              "bedrock"
+            ]
+          },
+          "host": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "address": {
+            "type": "string",
+            "maxLength": 255
+          },
+          "port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "visibility": {
+            "enum": [
+              "public",
+              "friends",
+              "invite"
+            ]
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 120
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {},
+        "required": [
+          "room",
+          "rooms"
+        ]
+      },
+      "events": []
+    },
+    "multiplayer.room.remove": {
+      "cFunction": "acl_multiplayer_room_remove",
+      "command": "multiplayer_room_remove",
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {},
+        "required": [
+          "id",
+          "removed",
+          "rooms"
+        ]
+      },
+      "events": []
+    },
+    "multiplayer.friend.save": {
+      "cFunction": "acl_multiplayer_friend_save",
+      "command": "multiplayer_friend_save",
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 48
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 120
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {},
+        "required": [
+          "friend",
+          "friends"
+        ]
+      },
+      "events": []
+    },
+    "multiplayer.friend.remove": {
+      "cFunction": "acl_multiplayer_friend_remove",
+      "command": "multiplayer_friend_remove",
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {},
+        "required": [
+          "name",
+          "removed",
+          "friends"
+        ]
+      },
+      "events": []
+    },
+    "multiplayer.scanLan": {
+      "cFunction": "acl_multiplayer_scan_lan",
+      "command": "multiplayer_scan_lan",
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "timeoutMs": {
+            "type": "integer",
+            "minimum": 100,
+            "maximum": 5000
+          },
+          "port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {},
+        "required": [
+          "rooms",
+          "port",
+          "timeoutMs",
+          "multicastJoined",
+          "localAddress"
+        ]
+      },
+      "events": []
+    },
+    "multiplayer.probeStun": {
+      "cFunction": "acl_multiplayer_probe_stun",
+      "command": "multiplayer_probe_stun",
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "server": {
+            "type": "string"
+          },
+          "timeoutMs": {
+            "type": "integer",
+            "minimum": 200,
+            "maximum": 8000
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {},
+        "required": [
+          "server",
+          "mappedAddress",
+          "mappedPort",
+          "localAddress",
+          "localPort",
+          "latencyMs"
+        ]
+      },
+      "events": []
+    },
+    "server.prepare": {
+      "cFunction": "acl_server_prepare",
+      "command": "server_prepare",
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 128
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {},
+        "required": [
+          "id",
+          "kind",
+          "supported",
+          "jarInstalled",
+          "downloaded"
+        ]
+      },
+      "events": []
+    },
+    "server.configure": {
+      "cFunction": "acl_server_configure",
+      "command": "server_configure",
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "acceptEula": {
+            "type": "boolean"
+          },
+          "port": {
+            "type": "integer",
+            "minimum": 1024,
+            "maximum": 65535
+          },
+          "autoPort": {
+            "type": "boolean"
+          },
+          "motd": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "maxPlayers": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200
+          },
+          "viewDistance": {
+            "type": "integer",
+            "minimum": 2,
+            "maximum": 32
+          },
+          "simulationDistance": {
+            "type": "integer",
+            "minimum": 2,
+            "maximum": 32
+          },
+          "difficulty": {
+            "enum": [
+              "peaceful",
+              "easy",
+              "normal",
+              "hard"
+            ]
+          },
+          "gamemode": {
+            "enum": [
+              "survival",
+              "creative",
+              "adventure",
+              "spectator"
+            ]
+          },
+          "onlineMode": {
+            "type": "boolean"
+          },
+          "pvp": {
+            "type": "boolean"
+          },
+          "allowNether": {
+            "type": "boolean"
+          },
+          "whiteList": {
+            "type": "boolean"
+          },
+          "levelName": {
+            "type": "string",
+            "maxLength": 32
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {},
+        "required": [
+          "id",
+          "kind",
+          "supported",
+          "running",
+          "port",
+          "properties"
+        ]
+      },
+      "events": []
+    },
+    "server.status": {
+      "cFunction": "acl_server_status",
+      "command": "server_status",
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {},
+        "required": [
+          "id",
+          "kind",
+          "supported",
+          "running",
+          "port",
+          "properties",
+          "backups"
+        ]
+      },
+      "events": []
+    },
+    "server.start": {
+      "cFunction": "acl_server_start",
+      "command": "server_start",
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "acceptEula": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {},
+        "required": [
+          "id",
+          "running",
+          "pid",
+          "port"
+        ]
+      },
+      "events": [
+        "server.started",
+        "server.stopped"
+      ]
+    },
+    "server.stop": {
+      "cFunction": "acl_server_stop",
+      "command": "server_stop",
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {},
+        "required": [
+          "id",
+          "pid",
+          "stopped"
+        ]
+      },
+      "events": [
+        "server.started",
+        "server.stopped"
+      ]
+    },
+    "server.backup": {
+      "cFunction": "acl_server_backup",
+      "command": "server_backup",
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {},
+        "required": [
+          "id",
+          "created",
+          "backup",
+          "backups"
+        ]
+      },
+      "events": []
+    },
     "bedrock.compatibility": {
       "cFunction": "acl_bedrock_compatibility",
       "request": {
@@ -1334,6 +1866,479 @@
       },
       "events": []
     },
+    "terracotta.status": {
+      "cFunction": "acl_terracotta_status",
+      "request": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "response": {
+        "type": "object",
+        "required": [
+          "installed",
+          "version",
+          "running",
+          "port",
+          "profile",
+          "room",
+          "phase",
+          "profiles",
+          "license",
+          "source"
+        ],
+        "properties": {
+          "installed": {
+            "type": "boolean"
+          },
+          "version": {
+            "type": "string"
+          },
+          "running": {
+            "type": "boolean"
+          },
+          "port": {
+            "type": "integer"
+          },
+          "profile": {
+            "type": "string"
+          },
+          "room": {
+            "type": "string"
+          },
+          "phase": {
+            "type": "string"
+          },
+          "state": {
+            "type": "object"
+          },
+          "index": {
+            "type": "integer"
+          },
+          "runtimeVersion": {
+            "type": "string"
+          },
+          "type": {
+            "type": "integer"
+          },
+          "url": {
+            "type": "string"
+          },
+          "difficulty": {
+            "type": "string"
+          },
+          "profiles": {
+            "type": "array"
+          },
+          "license": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          }
+        }
+      },
+      "events": []
+    },
+    "terracotta.install": {
+      "cFunction": "acl_terracotta_install",
+      "request": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "response": {
+        "type": "object",
+        "required": [
+          "installed",
+          "version",
+          "running",
+          "port",
+          "profile",
+          "room",
+          "phase",
+          "profiles",
+          "license",
+          "source"
+        ],
+        "properties": {
+          "installed": {
+            "type": "boolean"
+          },
+          "version": {
+            "type": "string"
+          },
+          "running": {
+            "type": "boolean"
+          },
+          "port": {
+            "type": "integer"
+          },
+          "profile": {
+            "type": "string"
+          },
+          "room": {
+            "type": "string"
+          },
+          "phase": {
+            "type": "string"
+          },
+          "state": {
+            "type": "object"
+          },
+          "index": {
+            "type": "integer"
+          },
+          "runtimeVersion": {
+            "type": "string"
+          },
+          "type": {
+            "type": "integer"
+          },
+          "url": {
+            "type": "string"
+          },
+          "difficulty": {
+            "type": "string"
+          },
+          "profiles": {
+            "type": "array"
+          },
+          "license": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          }
+        }
+      },
+      "events": []
+    },
+    "terracotta.start": {
+      "cFunction": "acl_terracotta_start",
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "player"
+        ],
+        "properties": {
+          "player": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "room": {
+            "type": "string",
+            "maxLength": 64
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "required": [
+          "installed",
+          "version",
+          "running",
+          "port",
+          "profile",
+          "room",
+          "phase",
+          "profiles",
+          "license",
+          "source"
+        ],
+        "properties": {
+          "installed": {
+            "type": "boolean"
+          },
+          "version": {
+            "type": "string"
+          },
+          "running": {
+            "type": "boolean"
+          },
+          "port": {
+            "type": "integer"
+          },
+          "profile": {
+            "type": "string"
+          },
+          "room": {
+            "type": "string"
+          },
+          "phase": {
+            "type": "string"
+          },
+          "state": {
+            "type": "object"
+          },
+          "index": {
+            "type": "integer"
+          },
+          "runtimeVersion": {
+            "type": "string"
+          },
+          "type": {
+            "type": "integer"
+          },
+          "url": {
+            "type": "string"
+          },
+          "difficulty": {
+            "type": "string"
+          },
+          "profiles": {
+            "type": "array"
+          },
+          "license": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          }
+        }
+      },
+      "events": [
+        "terracotta.scanning"
+      ]
+    },
+    "terracotta.join": {
+      "cFunction": "acl_terracotta_join",
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "player",
+          "room"
+        ],
+        "properties": {
+          "player": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "room": {
+            "type": "string",
+            "maxLength": 64
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "required": [
+          "installed",
+          "version",
+          "running",
+          "port",
+          "profile",
+          "room",
+          "phase",
+          "profiles",
+          "license",
+          "source"
+        ],
+        "properties": {
+          "installed": {
+            "type": "boolean"
+          },
+          "version": {
+            "type": "string"
+          },
+          "running": {
+            "type": "boolean"
+          },
+          "port": {
+            "type": "integer"
+          },
+          "profile": {
+            "type": "string"
+          },
+          "room": {
+            "type": "string"
+          },
+          "phase": {
+            "type": "string"
+          },
+          "state": {
+            "type": "object"
+          },
+          "index": {
+            "type": "integer"
+          },
+          "runtimeVersion": {
+            "type": "string"
+          },
+          "type": {
+            "type": "integer"
+          },
+          "url": {
+            "type": "string"
+          },
+          "difficulty": {
+            "type": "string"
+          },
+          "profiles": {
+            "type": "array"
+          },
+          "license": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          }
+        }
+      },
+      "events": [
+        "terracotta.guesting"
+      ]
+    },
+    "terracotta.reset": {
+      "cFunction": "acl_terracotta_reset",
+      "request": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "response": {
+        "type": "object",
+        "required": [
+          "installed",
+          "version",
+          "running",
+          "port",
+          "profile",
+          "room",
+          "phase",
+          "profiles",
+          "license",
+          "source"
+        ],
+        "properties": {
+          "installed": {
+            "type": "boolean"
+          },
+          "version": {
+            "type": "string"
+          },
+          "running": {
+            "type": "boolean"
+          },
+          "port": {
+            "type": "integer"
+          },
+          "profile": {
+            "type": "string"
+          },
+          "room": {
+            "type": "string"
+          },
+          "phase": {
+            "type": "string"
+          },
+          "state": {
+            "type": "object"
+          },
+          "index": {
+            "type": "integer"
+          },
+          "runtimeVersion": {
+            "type": "string"
+          },
+          "type": {
+            "type": "integer"
+          },
+          "url": {
+            "type": "string"
+          },
+          "difficulty": {
+            "type": "string"
+          },
+          "profiles": {
+            "type": "array"
+          },
+          "license": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          }
+        }
+      },
+      "events": []
+    },
+    "terracotta.stop": {
+      "cFunction": "acl_terracotta_stop",
+      "request": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "response": {
+        "type": "object",
+        "required": [
+          "installed",
+          "version",
+          "running",
+          "port",
+          "profile",
+          "room",
+          "phase",
+          "profiles",
+          "license",
+          "source"
+        ],
+        "properties": {
+          "installed": {
+            "type": "boolean"
+          },
+          "version": {
+            "type": "string"
+          },
+          "running": {
+            "type": "boolean"
+          },
+          "port": {
+            "type": "integer"
+          },
+          "profile": {
+            "type": "string"
+          },
+          "room": {
+            "type": "string"
+          },
+          "phase": {
+            "type": "string"
+          },
+          "state": {
+            "type": "object"
+          },
+          "index": {
+            "type": "integer"
+          },
+          "runtimeVersion": {
+            "type": "string"
+          },
+          "type": {
+            "type": "integer"
+          },
+          "url": {
+            "type": "string"
+          },
+          "difficulty": {
+            "type": "string"
+          },
+          "profiles": {
+            "type": "array"
+          },
+          "license": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          }
+        }
+      },
+      "events": [
+        "terracotta.stopped"
+      ]
+    },
     "java.ensure": {
       "cFunction": "acl_java_ensure",
       "request": {
@@ -1459,6 +2464,788 @@
       "events": [
         "java.runtime.progress"
       ]
+    },
+    "friends.account.register": {
+      "cFunction": "acl_friend_account_register",
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "username": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 64
+          },
+          "password": {
+            "type": "string",
+            "minLength": 6,
+            "maxLength": 64
+          }
+        },
+        "required": [
+          "username",
+          "password"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "account": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "activity": {
+            "type": "object"
+          },
+          "friends": {
+            "type": "array"
+          },
+          "incomingRequests": {
+            "type": "array"
+          },
+          "outgoingRequests": {
+            "type": "array"
+          },
+          "incomingInvites": {
+            "type": "array"
+          },
+          "outgoingInvites": {
+            "type": "array"
+          },
+          "backend": {
+            "type": "object"
+          },
+          "message": {
+            "type": "string"
+          },
+          "invite": {
+            "type": "object"
+          },
+          "resolvedInvite": {
+            "type": "object"
+          }
+        }
+      },
+      "command": "friend_account_register"
+    },
+    "friends.account.login": {
+      "cFunction": "acl_friend_account_login",
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "aclId": {
+            "type": "string",
+            "minLength": 18,
+            "maxLength": 18
+          },
+          "password": {
+            "type": "string",
+            "minLength": 6,
+            "maxLength": 64
+          }
+        },
+        "required": [
+          "aclId",
+          "password"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "account": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "activity": {
+            "type": "object"
+          },
+          "friends": {
+            "type": "array"
+          },
+          "incomingRequests": {
+            "type": "array"
+          },
+          "outgoingRequests": {
+            "type": "array"
+          },
+          "incomingInvites": {
+            "type": "array"
+          },
+          "outgoingInvites": {
+            "type": "array"
+          },
+          "backend": {
+            "type": "object"
+          },
+          "message": {
+            "type": "string"
+          },
+          "invite": {
+            "type": "object"
+          },
+          "resolvedInvite": {
+            "type": "object"
+          }
+        }
+      },
+      "command": "friend_account_login"
+    },
+    "friends.account.logout": {
+      "cFunction": "acl_friend_account_logout",
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "account": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "activity": {
+            "type": "object"
+          },
+          "friends": {
+            "type": "array"
+          },
+          "incomingRequests": {
+            "type": "array"
+          },
+          "outgoingRequests": {
+            "type": "array"
+          },
+          "incomingInvites": {
+            "type": "array"
+          },
+          "outgoingInvites": {
+            "type": "array"
+          },
+          "backend": {
+            "type": "object"
+          },
+          "message": {
+            "type": "string"
+          },
+          "invite": {
+            "type": "object"
+          },
+          "resolvedInvite": {
+            "type": "object"
+          }
+        }
+      },
+      "command": "friend_account_logout"
+    },
+    "friends.account.rename": {
+      "cFunction": "acl_friend_account_rename",
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "username": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 64
+          }
+        },
+        "required": [
+          "username"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "account": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "activity": {
+            "type": "object"
+          },
+          "friends": {
+            "type": "array"
+          },
+          "incomingRequests": {
+            "type": "array"
+          },
+          "outgoingRequests": {
+            "type": "array"
+          },
+          "incomingInvites": {
+            "type": "array"
+          },
+          "outgoingInvites": {
+            "type": "array"
+          },
+          "backend": {
+            "type": "object"
+          },
+          "message": {
+            "type": "string"
+          },
+          "invite": {
+            "type": "object"
+          },
+          "resolvedInvite": {
+            "type": "object"
+          }
+        }
+      },
+      "command": "friend_account_rename"
+    },
+    "friends.overview": {
+      "cFunction": "acl_friend_overview",
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "account": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "activity": {
+            "type": "object"
+          },
+          "friends": {
+            "type": "array"
+          },
+          "incomingRequests": {
+            "type": "array"
+          },
+          "outgoingRequests": {
+            "type": "array"
+          },
+          "incomingInvites": {
+            "type": "array"
+          },
+          "outgoingInvites": {
+            "type": "array"
+          },
+          "backend": {
+            "type": "object"
+          },
+          "message": {
+            "type": "string"
+          },
+          "invite": {
+            "type": "object"
+          },
+          "resolvedInvite": {
+            "type": "object"
+          }
+        }
+      },
+      "command": "friend_overview"
+    },
+    "friends.add": {
+      "cFunction": "acl_friend_add",
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "aclId": {
+            "type": "string",
+            "minLength": 18,
+            "maxLength": 18
+          }
+        },
+        "required": [
+          "aclId"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "account": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "activity": {
+            "type": "object"
+          },
+          "friends": {
+            "type": "array"
+          },
+          "incomingRequests": {
+            "type": "array"
+          },
+          "outgoingRequests": {
+            "type": "array"
+          },
+          "incomingInvites": {
+            "type": "array"
+          },
+          "outgoingInvites": {
+            "type": "array"
+          },
+          "backend": {
+            "type": "object"
+          },
+          "message": {
+            "type": "string"
+          },
+          "invite": {
+            "type": "object"
+          },
+          "resolvedInvite": {
+            "type": "object"
+          }
+        }
+      },
+      "command": "friend_add"
+    },
+    "friends.request.respond": {
+      "cFunction": "acl_friend_request_respond",
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "requestId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "accept": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "requestId",
+          "accept"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "account": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "activity": {
+            "type": "object"
+          },
+          "friends": {
+            "type": "array"
+          },
+          "incomingRequests": {
+            "type": "array"
+          },
+          "outgoingRequests": {
+            "type": "array"
+          },
+          "incomingInvites": {
+            "type": "array"
+          },
+          "outgoingInvites": {
+            "type": "array"
+          },
+          "backend": {
+            "type": "object"
+          },
+          "message": {
+            "type": "string"
+          },
+          "invite": {
+            "type": "object"
+          },
+          "resolvedInvite": {
+            "type": "object"
+          }
+        }
+      },
+      "command": "friend_request_respond"
+    },
+    "friends.request.cancel": {
+      "cFunction": "acl_friend_request_cancel",
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "requestId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        "required": [
+          "requestId"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "account": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "activity": {
+            "type": "object"
+          },
+          "friends": {
+            "type": "array"
+          },
+          "incomingRequests": {
+            "type": "array"
+          },
+          "outgoingRequests": {
+            "type": "array"
+          },
+          "incomingInvites": {
+            "type": "array"
+          },
+          "outgoingInvites": {
+            "type": "array"
+          },
+          "backend": {
+            "type": "object"
+          },
+          "message": {
+            "type": "string"
+          },
+          "invite": {
+            "type": "object"
+          },
+          "resolvedInvite": {
+            "type": "object"
+          }
+        }
+      },
+      "command": "friend_request_respond"
+    },
+    "friends.remove": {
+      "cFunction": "acl_friend_remove",
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "aclId": {
+            "type": "string",
+            "minLength": 18,
+            "maxLength": 18
+          }
+        },
+        "required": [
+          "aclId"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "account": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "activity": {
+            "type": "object"
+          },
+          "friends": {
+            "type": "array"
+          },
+          "incomingRequests": {
+            "type": "array"
+          },
+          "outgoingRequests": {
+            "type": "array"
+          },
+          "incomingInvites": {
+            "type": "array"
+          },
+          "outgoingInvites": {
+            "type": "array"
+          },
+          "backend": {
+            "type": "object"
+          },
+          "message": {
+            "type": "string"
+          },
+          "invite": {
+            "type": "object"
+          },
+          "resolvedInvite": {
+            "type": "object"
+          }
+        }
+      },
+      "command": "friend_remove"
+    },
+    "friends.update": {
+      "cFunction": "acl_friend_update",
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "aclId": {
+            "type": "string",
+            "minLength": 18,
+            "maxLength": 18
+          },
+          "favorite": {
+            "type": "boolean"
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 120
+          }
+        },
+        "required": [
+          "aclId"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "account": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "activity": {
+            "type": "object"
+          },
+          "friends": {
+            "type": "array"
+          },
+          "incomingRequests": {
+            "type": "array"
+          },
+          "outgoingRequests": {
+            "type": "array"
+          },
+          "incomingInvites": {
+            "type": "array"
+          },
+          "outgoingInvites": {
+            "type": "array"
+          },
+          "backend": {
+            "type": "object"
+          },
+          "message": {
+            "type": "string"
+          },
+          "invite": {
+            "type": "object"
+          },
+          "resolvedInvite": {
+            "type": "object"
+          }
+        }
+      },
+      "command": "friend_update"
+    },
+    "friends.invite.create": {
+      "cFunction": "acl_friend_invite_create",
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "aclId": {
+            "type": "string",
+            "minLength": 18,
+            "maxLength": 18
+          },
+          "room": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        "required": [
+          "aclId",
+          "room"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "account": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "activity": {
+            "type": "object"
+          },
+          "friends": {
+            "type": "array"
+          },
+          "incomingRequests": {
+            "type": "array"
+          },
+          "outgoingRequests": {
+            "type": "array"
+          },
+          "incomingInvites": {
+            "type": "array"
+          },
+          "outgoingInvites": {
+            "type": "array"
+          },
+          "backend": {
+            "type": "object"
+          },
+          "message": {
+            "type": "string"
+          },
+          "invite": {
+            "type": "object"
+          },
+          "resolvedInvite": {
+            "type": "object"
+          }
+        }
+      },
+      "command": "friend_invite_create"
+    },
+    "friends.invite.respond": {
+      "cFunction": "acl_friend_invite_respond",
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "inviteId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "accept": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "inviteId",
+          "accept"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "account": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "activity": {
+            "type": "object"
+          },
+          "friends": {
+            "type": "array"
+          },
+          "incomingRequests": {
+            "type": "array"
+          },
+          "outgoingRequests": {
+            "type": "array"
+          },
+          "incomingInvites": {
+            "type": "array"
+          },
+          "outgoingInvites": {
+            "type": "array"
+          },
+          "backend": {
+            "type": "object"
+          },
+          "message": {
+            "type": "string"
+          },
+          "invite": {
+            "type": "object"
+          },
+          "resolvedInvite": {
+            "type": "object"
+          }
+        }
+      },
+      "command": "friend_invite_respond"
+    },
+    "friends.invite.cancel": {
+      "cFunction": "acl_friend_invite_cancel",
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "inviteId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        "required": [
+          "inviteId"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "account": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "activity": {
+            "type": "object"
+          },
+          "friends": {
+            "type": "array"
+          },
+          "incomingRequests": {
+            "type": "array"
+          },
+          "outgoingRequests": {
+            "type": "array"
+          },
+          "incomingInvites": {
+            "type": "array"
+          },
+          "outgoingInvites": {
+            "type": "array"
+          },
+          "backend": {
+            "type": "object"
+          },
+          "message": {
+            "type": "string"
+          },
+          "invite": {
+            "type": "object"
+          },
+          "resolvedInvite": {
+            "type": "object"
+          }
+        }
+      },
+      "command": "friend_invite_cancel"
     }
   },
   "definitions": {

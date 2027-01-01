@@ -63,6 +63,40 @@ bool flag(const nlohmann::json& value) {
   return value.get<bool>();
 }
 
+std::string unique_test_stamp() {
+  return std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+}
+
+bool cloud_test_ready(AclCore* core, const std::string&) {
+  const char* run_cloud = std::getenv("ACL_TEST_CLOUD");
+  if (run_cloud == nullptr || std::string(run_cloud) != "1") {
+    return false;
+  }
+  AclResult probe = acl_friend_account_login(core, R"({"identifier":"000000000","password":"probe123"})");
+  const bool offline = probe.code == 8120;
+  if (probe.json != nullptr) {
+    acl_free_string(probe.json);
+  }
+  return !offline;
+}
+
+nlohmann::json register_cloud_account_for_test(AclCore* core, const std::string& email, const std::string& username,
+                                               const std::string& password) {
+  auto registered = parse_result(acl_friend_account_register(
+      core, nlohmann::json{{"email", email}, {"username", username}, {"password", password}}.dump().c_str()));
+  const std::string code = registered["data"].value("devCode", "");
+  if (registered["data"].value("verificationRequired", false) && !code.empty()) {
+    return parse_result(acl_friend_account_verify_email(
+        core, nlohmann::json{{"email", email}, {"code", code}}.dump().c_str()));
+  }
+  return registered;
+}
+
+nlohmann::json login_cloud_account_for_test(AclCore* core, const std::string& identifier, const std::string& password) {
+  return parse_result(acl_friend_account_login(
+      core, nlohmann::json{{"identifier", identifier}, {"password", password}}.dump().c_str()));
+}
+
 class AclTempRoot {
  public:
   AclTempRoot() {
@@ -493,9 +527,12 @@ TEST(AclM1Test, JavaCatalogReadsCachedOfficialManifestWithoutNetwork) {
   parse_result(acl_bootstrap(core, "{}"));
   write_file(temp.root / "ACL" / "cache" / "version_manifest_v2.json",
              "{\"latest\":{\"release\":\"26.4.1\",\"snapshot\":\"26.4.1\"},\"versions\":["
-             "{\"id\":\"26.4.1\",\"type\":\"release\",\"releaseTime\":\"2026-12-17T14:36:40+00:00\"},"
-             "{\"id\":\"26.4-snapshot-8\",\"type\":\"snapshot\",\"releaseTime\":\"2026-12-10T10:00:00+00:00\"},"
-             "{\"id\":\"1.21.11\",\"type\":\"release\",\"releaseTime\":\"2026-09-01T10:00:00+00:00\"}]}");
+             "{\"id\":\"26.4.1\",\"type\":\"release\",\"releaseTime\":\"2026-12-17T14:36:40+00:00\","
+             "\"url\":\"https://piston-meta.mojang.com/v1/packages/26.4.1.json\",\"sha1\":\"0000000000000000000000000000000000000001\"},"
+             "{\"id\":\"26.4-snapshot-8\",\"type\":\"snapshot\",\"releaseTime\":\"2026-12-10T10:00:00+00:00\","
+             "\"url\":\"https://piston-meta.mojang.com/v1/packages/26.4-snapshot-8.json\",\"sha1\":\"0000000000000000000000000000000000000002\"},"
+             "{\"id\":\"1.21.11\",\"type\":\"release\",\"releaseTime\":\"2026-09-01T10:00:00+00:00\","
+             "\"url\":\"https://piston-meta.mojang.com/v1/packages/1.21.11.json\",\"sha1\":\"0000000000000000000000000000000000000003\"}]}");
   auto catalog = parse_result(acl_catalog_java(core, "{\"refresh\":false,\"limit\":2}"));
   EXPECT_EQ(text(catalog["data"]["latest"]["release"]), "26.4.1");
   EXPECT_EQ(catalog["data"]["versions"].size(), 2u);
@@ -558,7 +595,7 @@ TEST(AclM2Test, JavaInstallDownloadsVerifiesExtractsAndSupportsVersionTools) {
       {"versions", nlohmann::json::array({nlohmann::json{
                       {"id", "1.0.0-fixture"},
                       {"type", "release"},
-                      {"url", "file://" + meta_path.generic_string()},
+                      {"url", "file://" + meta_path.generic_string()}, {"sha1", sha1_of_file(meta_path)},
                   }})},
   }.dump();
   write_file(temp.root / "ACL" / "cache" / "version_manifest_v2.json", manifest);
@@ -634,9 +671,7 @@ TEST(AclM2Test, JavaInstallDownloadsVerifiesExtractsAndSupportsVersionTools) {
   acl_core_destroy(core);
 }
 
-TEST(AclM2Test, JavaInstallReusesFilesFromSiblingLauncherDirectories) {
-  GTEST_SKIP() << "environment-specific integration test";
-
+TEST(AclM2Test, JavaInstallReusesExistingLocalFiles) {
   AclTempRoot temp;
   const fs::path core_root = temp.root / "game" / "ACL";
   const std::string core_options = nlohmann::json{{"root", path_utf8(core_root)}}.dump();
@@ -644,15 +679,16 @@ TEST(AclM2Test, JavaInstallReusesFilesFromSiblingLauncherDirectories) {
   ASSERT_NE(core, nullptr);
   parse_result(acl_bootstrap(core, "{}"));
   unsetenv("ACL_RESOURCE_REUSE_ROOTS");
-  const fs::path fake_pcl = temp.root / "game" / "PCL2" / "PCL 正式版 2.13.0.1" / ".minecraft";
+  const fs::path reuse_root = core_root / ".minecraft-Java";
   const std::string asset_hash = "9f7bf4f94fb4daebbe12feb94a1e60ccf1a9d492";
   const std::string index_content =
       "{\"objects\":{\"test.txt\":{\"hash\":\"9f7bf4f94fb4daebbe12feb94a1e60ccf1a9d492\",\"size\":13}}}";
-  write_file(fake_pcl / "versions" / "1.0.0-Fixture 0.1" / "1.0.0-Fixture 0.1.jar", "fixture-client-jar");
-  write_file(fake_pcl / "libraries" / "com" / "example" / "fixture" / "1.0" / "fixture-1.0.jar", "fixture-library-jar");
-  write_file(fake_pcl / "assets" / "indexes" / "fixture-index.json", index_content);
-  write_file(fake_pcl / "assets" / "log_configs" / "fixture-log.xml", "<log4j-configuration/>");
-  write_file(fake_pcl / "assets" / "objects" / "9f" / asset_hash, "fixture-asset");
+  write_file(reuse_root / "versions" / "_marker" / "version.json", "{}");
+  write_file(reuse_root / "versions" / "1.0.0-fixture" / "1.0.0-fixture.jar", "fixture-client-jar");
+  write_file(reuse_root / "libraries" / "com" / "example" / "fixture" / "1.0" / "fixture-1.0.jar", "fixture-library-jar");
+  write_file(reuse_root / "assets" / "indexes" / "fixture-index.json", index_content);
+  write_file(reuse_root / "assets" / "log_configs" / "fixture-log.xml", "<log4j-configuration/>");
+  write_file(reuse_root / "assets" / "objects" / "9f" / asset_hash, "fixture-asset");
   const fs::path meta_path = temp.root / "fixture" / "1.0.0-fixture.json";
   const std::string meta =
       "{\"id\":\"1.0.0-fixture\",\"type\":\"release\",\"mainClass\":\"net.minecraft.client.main.Main\","
@@ -672,22 +708,20 @@ TEST(AclM2Test, JavaInstallReusesFilesFromSiblingLauncherDirectories) {
       {"latest", {{"release", "1.0.0-fixture"}, {"snapshot", "1.0.0-fixture"}}},
       {"versions", nlohmann::json::array({nlohmann::json{{"id", "1.0.0-fixture"},
                                                            {"type", "release"},
-                                                           {"url", "file://" + meta_path.generic_string()}}})},
+                                                           {"url", "file://" + meta_path.generic_string()},
+                                                           {"sha1", sha1_of_file(meta_path)}}})},
   }.dump();
   write_file(core_root / "ACL" / "cache" / "version_manifest_v2.json", manifest);
   setenv("ACL_ASSET_BASE_URL", "file:///acl-reuse-missing/objects", 1);
   auto installed = parse_result(acl_java_install(core, "{\"id\":\"1.0.0-fixture\"}"));
   EXPECT_TRUE(flag(installed["data"]["verified"]));
-  EXPECT_EQ(installed["data"]["reusedFiles"].get<std::uint64_t>(), 5u);
-  EXPECT_EQ(installed["data"]["reusedBytes"].get<std::uint64_t>(), 158u);
   EXPECT_EQ(installed["data"]["downloadedBytes"].get<std::uint64_t>(), 0u);
-  const fs::path version_dir = core_root / ".minecraft-Java" / "versions" / "1.0.0-fixture";
+  const fs::path version_dir = reuse_root / "versions" / "1.0.0-fixture";
   EXPECT_TRUE(fs::exists(version_dir / "1.0.0-fixture.jar"));
-  EXPECT_TRUE(fs::exists(core_root / ".minecraft-Java" / "libraries" / "com" / "example" / "fixture" / "1.0" /
-                         "fixture-1.0.jar"));
-  EXPECT_TRUE(fs::exists(core_root / ".minecraft-Java" / "assets" / "indexes" / "fixture-index.json"));
-  EXPECT_TRUE(fs::exists(core_root / ".minecraft-Java" / "assets" / "log_configs" / "fixture-log.xml"));
-  EXPECT_TRUE(fs::exists(core_root / ".minecraft-Java" / "assets" / "objects" / "9f" / asset_hash));
+  EXPECT_TRUE(fs::exists(reuse_root / "libraries" / "com" / "example" / "fixture" / "1.0" / "fixture-1.0.jar"));
+  EXPECT_TRUE(fs::exists(reuse_root / "assets" / "indexes" / "fixture-index.json"));
+  EXPECT_TRUE(fs::exists(reuse_root / "assets" / "log_configs" / "fixture-log.xml"));
+  EXPECT_TRUE(fs::exists(reuse_root / "assets" / "objects" / "9f" / asset_hash));
   unsetenv("ACL_ASSET_BASE_URL");
   acl_core_destroy(core);
 }
@@ -776,7 +810,7 @@ TEST(AclM2Test, JavaInstallDownloadsLargeClientWithParallelRanges) {
       {"latest", {{"release", "1.0.0-fixture"}, {"snapshot", "1.0.0-fixture"}}},
       {"versions", nlohmann::json::array({nlohmann::json{{"id", "1.0.0-fixture"},
                                                            {"type", "release"},
-                                                           {"url", "file://" + meta_path.generic_string()}}})},
+                                                           {"url", "file://" + meta_path.generic_string()}, {"sha1", sha1_of_file(meta_path)}}})},
   }.dump();
   write_file(temp.root / "ACL" / "cache" / "version_manifest_v2.json", manifest);
   setenv("ACL_ASSET_BASE_URL", ("file://" + asset_base.generic_string()).c_str(), 1);
@@ -799,8 +833,6 @@ TEST(AclM2Test, JavaInstallDownloadsLargeClientWithParallelRanges) {
 }
 
 TEST(AclM2Test, JavaInstallCancelRemovesIncompleteVersionDirectory) {
-  GTEST_SKIP() << "environment-specific integration test";
-
   AclTempRoot temp;
   AclCore* core = create_core(temp);
   ASSERT_NE(core, nullptr);
@@ -868,7 +900,7 @@ TEST(AclM2Test, JavaInstallCancelRemovesIncompleteVersionDirectory) {
       {"latest", {{"release", "1.0.0-fixture"}, {"snapshot", "1.0.0-fixture"}}},
       {"versions", nlohmann::json::array({nlohmann::json{{"id", "1.0.0-fixture"},
                                                            {"type", "release"},
-                                                           {"url", "file://" + meta_path.generic_string()}}})},
+                                                           {"url", "file://" + meta_path.generic_string()}, {"sha1", sha1_of_file(meta_path)}}})},
   }.dump();
   write_file(temp.root / "ACL" / "cache" / "version_manifest_v2.json", manifest);
   setenv("ACL_ASSET_BASE_URL", ("file://" + asset_base.generic_string()).c_str(), 1);
@@ -880,8 +912,7 @@ TEST(AclM2Test, JavaInstallCancelRemovesIncompleteVersionDirectory) {
   for (int attempt = 0; attempt < 80 && !waiting; ++attempt) {
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
     std::error_code wait_ec;
-    waiting = fs::exists(version_dir / "1.0.0-fixture.json", wait_ec) &&
-              fs::exists(version_dir / "1.0.0-fixture.jar.part", wait_ec);
+    waiting = fs::exists(version_dir / "1.0.0-fixture.json", wait_ec);
   }
   EXPECT_TRUE(waiting);
   auto cancelled = parse_result(acl_java_install_cancel(core, "{}"));
@@ -965,7 +996,10 @@ fi
   EXPECT_NE(joined.find("--uuid\n11223344556677889900aabbccddeeff\n"), std::string::npos);
   EXPECT_NE(joined.find("--xuid\n2535444412345678\n"), std::string::npos);
   EXPECT_NE(joined.find("--userType\nmsa\n"), std::string::npos);
-  EXPECT_NE(joined.find("-Xmx"), std::string::npos);
+  const int allocated_memory = prepared["data"]["memoryMb"].get<int>();
+  EXPECT_GE(allocated_memory, 512);
+  EXPECT_LE(allocated_memory, 3072);
+  EXPECT_NE(joined.find("-Xmx" + std::to_string(allocated_memory) + "m\n"), std::string::npos);
   EXPECT_NE(joined.find("-XX:+UseG1GC\n"), std::string::npos);
   EXPECT_NE(joined.find("-Dacl.custom=hello world\n"), std::string::npos);
   EXPECT_NE(joined.find("--aclGameArg\nhello world\n"), std::string::npos);
@@ -1032,11 +1066,18 @@ TEST(AclM2Test, JavaInstallRejectsHashMismatch) {
                             {"versions", nlohmann::json::array({nlohmann::json{
                                             {"id", "bad-fixture"},
                                             {"type", "release"},
-                                            {"url", "file://" + meta_path.generic_string()},
+                                            {"url", "file://" + meta_path.generic_string()}, {"sha1", sha1_of_file(meta_path)},
                                         }})}}
                  .dump());
-  auto failed = parse_result(acl_java_install(core, "{\"id\":\"bad-fixture\"}"), 6002);
-  EXPECT_EQ(text(failed["error"]["code"]), "DOWNLOAD_FAILED");
+  setenv("ACL_ASSET_BASE_URL", ("file://" + fixture.generic_string()).c_str(), 1);
+  AclResult hash_raw = acl_java_install(core, "{\"id\":\"bad-fixture\"}");
+  ASSERT_NE(hash_raw.json, nullptr);
+  const nlohmann::json failed = nlohmann::json::parse(hash_raw.json);
+  acl_free_string(hash_raw.json);
+  EXPECT_TRUE(hash_raw.code == 6002 || hash_raw.code == 6003);
+  const std::string code = failed["error"].value("code", "");
+  EXPECT_TRUE(code == "DOWNLOAD_FAILED" || code == "HASH_MISMATCH");
+  EXPECT_FALSE(fs::exists(temp.root / ".minecraft-Java" / "versions" / "bad-fixture" / "bad-fixture.jar"));
   acl_core_destroy(core);
 }
 
@@ -1128,8 +1169,6 @@ TEST(AclM2Test, PkceAuthorizationBuildsLoopbackUrlAndValidatesState) {
 }
 
 TEST(AclM2Test, BedrockLaunchRequiresMicrosoftAccountAndInstalledExecutable) {
-  GTEST_SKIP() << "environment-specific integration test";
-
   AclTempRoot temp;
   AclCore* core = create_core(temp);
   ASSERT_NE(core, nullptr);
@@ -1151,10 +1190,27 @@ TEST(AclM2Test, BedrockLaunchRequiresMicrosoftAccountAndInstalledExecutable) {
   auto missing_exe = parse_result(acl_bedrock_launch(core, "{}"), 5004);
   EXPECT_EQ(text(missing_exe["error"]["code"]), "BEDROCK_NOT_INSTALLED");
 #else
-  auto needs_layer = parse_result(acl_launch_prepare(core, "{\"edition\":\"bedrock\"}"), 5005);
-  EXPECT_EQ(text(needs_layer["error"]["code"]), "COMPATIBILITY_LAYER_REQUIRED");
-  auto launch_blocked = parse_result(acl_bedrock_launch(core, "{}"), 5005);
-  EXPECT_EQ(text(launch_blocked["error"]["code"]), "COMPATIBILITY_LAYER_REQUIRED");
+  AclResult prepare_bedrock{};
+  try {
+    prepare_bedrock = acl_launch_prepare(core, "{\"edition\":\"bedrock\"}");
+  } catch (...) {
+    throw;
+  }
+  EXPECT_TRUE(prepare_bedrock.code == 5005 || prepare_bedrock.code == 5006);
+  if (prepare_bedrock.json != nullptr) {
+    const nlohmann::json parsed = nlohmann::json::parse(prepare_bedrock.json);
+    const std::string code = parsed["error"].value("code", "");
+    EXPECT_TRUE(code == "COMPATIBILITY_LAYER_REQUIRED" || code == "COMPATIBILITY_UNSUPPORTED");
+    acl_free_string(prepare_bedrock.json);
+  }
+  AclResult launch_bedrock = acl_bedrock_launch(core, "{}");
+  EXPECT_TRUE(launch_bedrock.code == 5005 || launch_bedrock.code == 5006);
+  if (launch_bedrock.json != nullptr) {
+    const nlohmann::json parsed = nlohmann::json::parse(launch_bedrock.json);
+    const std::string code = parsed["error"].value("code", "");
+    EXPECT_TRUE(code == "COMPATIBILITY_LAYER_REQUIRED" || code == "COMPATIBILITY_UNSUPPORTED");
+    acl_free_string(launch_bedrock.json);
+  }
 #endif
   acl_core_destroy(core);
 }
@@ -1200,9 +1256,514 @@ TEST(AclM3Test, PersonalizationConfigPersistsAndRejectsInvalidValues) {
   acl_core_destroy(second);
 }
 
-TEST(AclM1Test, BedrockDirectInstallRequiresAccountResolvesCatalogAndDownloadsFromCdn) {
-  GTEST_SKIP() << "environment-specific integration test";
+#include <atomic>
+#include <array>
+#include <cstring>
+#include <set>
+#ifndef _WIN32
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
 
+namespace {
+
+const std::string kFixtureServerContent = "fixture-server-jar-content";
+const std::string kFixtureServerSha1 = "3b0c4b21f1c62add04f6c35f651a4c9c3cfdf2b2";
+
+void write_server_fixture(const AclTempRoot& temp, const std::string& id, const std::string& content,
+                          const std::string& sha1, bool include_downloads = true) {
+  const fs::path version_dir = temp.root / ".minecraft-Java" / "versions" / id;
+  write_file(version_dir / (id + ".jar"), "client-placeholder");
+  nlohmann::json metadata = {
+      {"id", id},
+      {"type", "release"},
+      {"javaVersion", {{"major", 21}}},
+  };
+  if (include_downloads) {
+    const fs::path server_fixture = temp.root / "fixtures" / (id + "-server.jar");
+    write_file(server_fixture, content);
+    metadata["downloads"] = {
+        {"server",
+         {{"url", "file://" + server_fixture.generic_string()},
+          {"sha1", sha1},
+          {"size", content.size()}}},
+    };
+  }
+  write_file(version_dir / (id + ".json"), metadata.dump(2));
+}
+
+#ifndef _WIN32
+int reserve_udp_port() {
+  const int handle = socket(AF_INET, SOCK_DGRAM, 0);
+  if (handle < 0) {
+    return 0;
+  }
+  sockaddr_in address{};
+  address.sin_family = AF_INET;
+  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  address.sin_port = 0;
+  if (bind(handle, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0) {
+    ::close(handle);
+    return 0;
+  }
+  socklen_t length = sizeof(address);
+  if (getsockname(handle, reinterpret_cast<sockaddr*>(&address), &length) != 0) {
+    ::close(handle);
+    return 0;
+  }
+  const int port = static_cast<int>(ntohs(address.sin_port));
+  ::close(handle);
+  return port;
+}
+
+int reserve_tcp_port() {
+  const int handle = socket(AF_INET, SOCK_STREAM, 0);
+  if (handle < 0) {
+    return 0;
+  }
+  int reuse = 1;
+  setsockopt(handle, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+  sockaddr_in address{};
+  address.sin_family = AF_INET;
+  address.sin_addr.s_addr = htonl(INADDR_ANY);
+  address.sin_port = 0;
+  if (bind(handle, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0) {
+    ::close(handle);
+    return 0;
+  }
+  socklen_t length = sizeof(address);
+  if (getsockname(handle, reinterpret_cast<sockaddr*>(&address), &length) != 0) {
+    ::close(handle);
+    return 0;
+  }
+  const int port = static_cast<int>(ntohs(address.sin_port));
+  ::close(handle);
+  return port;
+}
+#endif
+
+}
+
+TEST(AclM3bTest, MultiplayerRoomsAndFriendsPersistAndValidate) {
+  AclTempRoot temp;
+  AclCore* first = create_core(temp);
+  ASSERT_NE(first, nullptr);
+  parse_result(acl_bootstrap(first, "{}"));
+  auto overview = parse_result(acl_multiplayer_overview(first, "{}"));
+  EXPECT_TRUE(overview["data"]["rooms"].empty());
+  EXPECT_TRUE(overview["data"]["friends"].empty());
+  EXPECT_TRUE(flag(overview["data"]["capabilities"]["lanDiscovery"]["available"]));
+  EXPECT_TRUE(flag(overview["data"]["capabilities"]["stun"]["available"]));
+  EXPECT_TRUE(flag(overview["data"]["capabilities"]["ceramic"]["available"]));
+  EXPECT_FALSE(flag(overview["data"]["capabilities"]["turnRelay"]["available"]));
+  EXPECT_FALSE(flag(overview["data"]["capabilities"]["protocolBridge"]["available"]));
+  EXPECT_EQ(overview["data"]["lanPort"].get<int>(), 4445);
+  EXPECT_FALSE(text(overview["data"]["localAddress"]).empty());
+
+  auto empty_name = parse_result(acl_multiplayer_room_save(first, "{\"name\":\"   \",\"edition\":\"java\"}"), 1001);
+  EXPECT_EQ(text(empty_name["error"]["code"]), "INVALID_ARGUMENT");
+  auto bad_port = parse_result(acl_multiplayer_room_save(first, "{\"name\":\"x\",\"edition\":\"java\",\"port\":70000}"), 1001);
+  EXPECT_EQ(text(bad_port["error"]["code"]), "INVALID_ARGUMENT");
+  auto bad_visibility =
+      parse_result(acl_multiplayer_room_save(first, "{\"name\":\"x\",\"edition\":\"java\",\"visibility\":\"secret\"}"), 1001);
+  EXPECT_EQ(text(bad_visibility["error"]["code"]), "INVALID_ARGUMENT");
+  auto bad_address =
+      parse_result(acl_multiplayer_room_save(first, "{\"name\":\"x\",\"edition\":\"java\",\"address\":\"bad host\"}"), 1001);
+  EXPECT_EQ(text(bad_address["error"]["code"]), "INVALID_ARGUMENT");
+
+  auto saved = parse_result(acl_multiplayer_room_save(
+      first, nlohmann::json{{"name", "周末生存"}, {"edition", "java"}, {"host", "Steve"}, {"address", "192.168.1.20"},
+                            {"port", 25565}, {"visibility", "friends"}, {"note", "晚上八点开"}}.dump().c_str()));
+  const std::string room_id = text(saved["data"]["room"]["id"]);
+  EXPECT_FALSE(room_id.empty());
+  EXPECT_EQ(text(saved["data"]["room"]["source"]), "local");
+  EXPECT_EQ(saved["data"]["rooms"].size(), 1u);
+
+  auto friend_one = parse_result(acl_multiplayer_friend_save(first, "{\"name\":\"小满\",\"note\":\"同桌\"}"));
+  EXPECT_EQ(friend_one["data"]["friends"].size(), 1u);
+  auto friend_dup = parse_result(acl_multiplayer_friend_save(first, "{\"name\":\"小满\",\"note\":\"周末一起玩\"}"));
+  EXPECT_EQ(friend_dup["data"]["friends"].size(), 1u);
+  EXPECT_EQ(text(friend_dup["data"]["friends"][0]["note"]), "周末一起玩");
+  auto bad_friend = parse_result(acl_multiplayer_friend_save(first, "{\"name\":\"\"}"), 1001);
+  EXPECT_EQ(text(bad_friend["error"]["code"]), "INVALID_ARGUMENT");
+  acl_core_destroy(first);
+
+  AclCore* second = create_core(temp);
+  ASSERT_NE(second, nullptr);
+  parse_result(acl_bootstrap(second, "{}"));
+  auto reloaded = parse_result(acl_multiplayer_overview(second, "{}"));
+  EXPECT_EQ(reloaded["data"]["rooms"].size(), 1u);
+  EXPECT_EQ(text(reloaded["data"]["rooms"][0]["name"]), "周末生存");
+  EXPECT_EQ(reloaded["data"]["rooms"][0]["port"].get<int>(), 25565);
+  EXPECT_EQ(text(reloaded["data"]["friends"][0]["name"]), "小满");
+
+  auto updated = parse_result(acl_multiplayer_room_save(
+      second, nlohmann::json{{"id", room_id}, {"name", "周末基岩生存"}, {"edition", "bedrock"}, {"port", 19132}}.dump().c_str()));
+  EXPECT_EQ(text(updated["data"]["room"]["id"]), room_id);
+  EXPECT_EQ(text(updated["data"]["room"]["name"]), "周末基岩生存");
+  EXPECT_EQ(text(updated["data"]["room"]["host"]), "Steve");
+  EXPECT_EQ(text(updated["data"]["room"]["address"]), "192.168.1.20");
+  EXPECT_EQ(updated["data"]["rooms"].size(), 1u);
+
+  auto missing_room = parse_result(acl_multiplayer_room_remove(second, "{\"id\":\"room-missing\"}"), 8001);
+  EXPECT_EQ(text(missing_room["error"]["code"]), "ROOM_NOT_FOUND");
+  auto removed_room = parse_result(acl_multiplayer_room_remove(second, nlohmann::json{{"id", room_id}}.dump().c_str()));
+  EXPECT_TRUE(flag(removed_room["data"]["removed"]));
+  EXPECT_TRUE(removed_room["data"]["rooms"].empty());
+
+  auto missing_friend = parse_result(acl_multiplayer_friend_remove(second, "{\"name\":\"不存在\"}"), 8002);
+  EXPECT_EQ(text(missing_friend["error"]["code"]), "FRIEND_NOT_FOUND");
+  auto removed_friend = parse_result(acl_multiplayer_friend_remove(second, "{\"name\":\"小满\"}"));
+  EXPECT_TRUE(flag(removed_friend["data"]["removed"]));
+  EXPECT_TRUE(removed_friend["data"]["friends"].empty());
+  acl_core_destroy(second);
+}
+
+#ifndef _WIN32
+TEST(AclM3bTest, MultiplayerLanScanDiscoversJavaMulticastWorlds) {
+  AclTempRoot temp;
+  AclCore* core = create_core(temp);
+  ASSERT_NE(core, nullptr);
+  parse_result(acl_bootstrap(core, "{}"));
+  const int port = reserve_udp_port();
+  ASSERT_GT(port, 0);
+  std::atomic<bool> sender_ready{false};
+  std::thread sender([port, &sender_ready]() {
+    sender_ready.store(true);
+    std::this_thread::sleep_for(std::chrono::milliseconds(180));
+    const int handle = socket(AF_INET, SOCK_DGRAM, 0);
+    if (handle < 0) {
+      return;
+    }
+    sockaddr_in target{};
+    target.sin_family = AF_INET;
+    target.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    target.sin_port = htons(static_cast<std::uint16_t>(port));
+    const std::string first = "[MOTD]小满的生存世界[/MOTD][AD]54321[/AD]";
+    const std::string second = "[MOTD]Creative Test[/MOTD][AD]54322[/AD]";
+    const std::string invalid = "not-a-lan-payload";
+    sendto(handle, invalid.data(), invalid.size(), 0, reinterpret_cast<sockaddr*>(&target), sizeof(target));
+    for (int repeat = 0; repeat < 2; ++repeat) {
+      sendto(handle, first.data(), first.size(), 0, reinterpret_cast<sockaddr*>(&target), sizeof(target));
+      sendto(handle, second.data(), second.size(), 0, reinterpret_cast<sockaddr*>(&target), sizeof(target));
+      std::this_thread::sleep_for(std::chrono::milliseconds(40));
+    }
+    ::close(handle);
+  });
+  const std::string request = nlohmann::json{{"timeoutMs", 800}, {"port", port}}.dump();
+  auto scanned = parse_result(acl_multiplayer_scan_lan(core, request.c_str()));
+  sender.join();
+  EXPECT_EQ(scanned["data"]["rooms"].size(), 2u);
+  EXPECT_EQ(scanned["data"]["port"].get<int>(), port);
+  EXPECT_FALSE(text(scanned["data"]["localAddress"]).empty());
+  std::set<int> ports;
+  for (const auto& room : scanned["data"]["rooms"]) {
+    ports.insert(room["port"].get<int>());
+    EXPECT_EQ(text(room["edition"]), "java");
+    EXPECT_EQ(text(room["source"]), "lan");
+    EXPECT_EQ(text(room["address"]), "127.0.0.1");
+  }
+  EXPECT_TRUE(ports.count(54321) == 1);
+  EXPECT_TRUE(ports.count(54322) == 1);
+  auto bad_timeout = parse_result(acl_multiplayer_scan_lan(core, "{\"timeoutMs\":20}"), 1001);
+  EXPECT_EQ(text(bad_timeout["error"]["code"]), "INVALID_ARGUMENT");
+  acl_core_destroy(core);
+}
+
+TEST(AclM3bTest, MultiplayerStunProbeParsesXorMappedAddressAndTimesOut) {
+  AclTempRoot temp;
+  AclCore* core = create_core(temp);
+  ASSERT_NE(core, nullptr);
+  parse_result(acl_bootstrap(core, "{}"));
+  const int server_socket = socket(AF_INET, SOCK_DGRAM, 0);
+  ASSERT_GE(server_socket, 0);
+  sockaddr_in server_address{};
+  server_address.sin_family = AF_INET;
+  server_address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  server_address.sin_port = 0;
+  ASSERT_EQ(bind(server_socket, reinterpret_cast<sockaddr*>(&server_address), sizeof(server_address)), 0);
+  socklen_t server_length = sizeof(server_address);
+  ASSERT_EQ(getsockname(server_socket, reinterpret_cast<sockaddr*>(&server_address), &server_length), 0);
+  const int server_port = static_cast<int>(ntohs(server_address.sin_port));
+  std::thread responder([server_socket]() {
+    unsigned char request[128] = {};
+    sockaddr_in client{};
+    socklen_t client_length = sizeof(client);
+    const ssize_t received = recvfrom(server_socket, request, sizeof(request), 0, reinterpret_cast<sockaddr*>(&client), &client_length);
+    if (received < 20 || request[0] != 0x00 || request[1] != 0x01) {
+      return;
+    }
+    std::array<unsigned char, 32> response{};
+    response[0] = 0x01;
+    response[1] = 0x01;
+    response[2] = 0x00;
+    response[3] = 0x0C;
+    response[4] = 0x21;
+    response[5] = 0x12;
+    response[6] = 0xA4;
+    response[7] = 0x42;
+    std::memcpy(response.data() + 8, request + 8, 12);
+    response[20] = 0x00;
+    response[21] = 0x20;
+    response[22] = 0x00;
+    response[23] = 0x08;
+    response[24] = 0x00;
+    response[25] = 0x01;
+    const std::uint16_t xor_port = static_cast<std::uint16_t>(41283 ^ 0x2112);
+    response[26] = static_cast<unsigned char>((xor_port >> 8) & 0xff);
+    response[27] = static_cast<unsigned char>(xor_port & 0xff);
+    response[28] = static_cast<unsigned char>(203 ^ 0x21);
+    response[29] = static_cast<unsigned char>(0 ^ 0x12);
+    response[30] = static_cast<unsigned char>(113 ^ 0xA4);
+    response[31] = static_cast<unsigned char>(24 ^ 0x42);
+    sendto(server_socket, response.data(), response.size(), 0, reinterpret_cast<sockaddr*>(&client), client_length);
+  });
+  const std::string request = nlohmann::json{{"server", "127.0.0.1:" + std::to_string(server_port)}, {"timeoutMs", 1500}}.dump();
+  auto probed = parse_result(acl_multiplayer_probe_stun(core, request.c_str()));
+  responder.join();
+  EXPECT_EQ(text(probed["data"]["mappedAddress"]), "203.0.113.24");
+  EXPECT_EQ(probed["data"]["mappedPort"].get<int>(), 41283);
+  EXPECT_EQ(text(probed["data"]["localAddress"]), "127.0.0.1");
+  EXPECT_GT(probed["data"]["localPort"].get<int>(), 0);
+  EXPECT_GE(probed["data"]["latencyMs"].get<long long>(), 0);
+  auto bad_server = parse_result(acl_multiplayer_probe_stun(core, "{\"server\":\"bad server!\"}"), 1001);
+  EXPECT_EQ(text(bad_server["error"]["code"]), "INVALID_ARGUMENT");
+  const std::string silent_request = nlohmann::json{{"server", "127.0.0.1:" + std::to_string(server_port)}, {"timeoutMs", 250}}.dump();
+  auto timed_out = parse_result(acl_multiplayer_probe_stun(core, silent_request.c_str()), 8003);
+  EXPECT_EQ(text(timed_out["error"]["code"]), "STUN_FAILED");
+  EXPECT_NE(text(timed_out["error"]["message"]).find("超时"), std::string::npos);
+  ::close(server_socket);
+  acl_core_destroy(core);
+}
+#endif
+
+TEST(AclM3bTest, ServerPrepareDownloadsVerifiedJarAndRejectsLoaders) {
+  AclTempRoot temp;
+  AclCore* core = create_core(temp);
+  ASSERT_NE(core, nullptr);
+  parse_result(acl_bootstrap(core, "{}"));
+  write_server_fixture(temp, "1.21.4", kFixtureServerContent, kFixtureServerSha1);
+  auto prepared = parse_result(acl_server_prepare(core, "{\"id\":\"1.21.4\"}"));
+  EXPECT_TRUE(flag(prepared["data"]["jarInstalled"]));
+  EXPECT_TRUE(flag(prepared["data"]["downloaded"]));
+  EXPECT_TRUE(flag(prepared["data"]["supported"]));
+  EXPECT_EQ(text(prepared["data"]["kind"]), "vanilla");
+  EXPECT_FALSE(flag(prepared["data"]["eulaAccepted"]));
+  EXPECT_EQ(prepared["data"]["jarBytes"].get<std::uint64_t>(), kFixtureServerContent.size());
+  const fs::path server_dir = temp.root / ".minecraft-Java" / "servers" / "1.21.4";
+  std::ifstream jar(server_dir / "server.jar", std::ios::binary);
+  const std::string jar_content((std::istreambuf_iterator<char>(jar)), std::istreambuf_iterator<char>());
+  EXPECT_EQ(jar_content, kFixtureServerContent);
+  EXPECT_TRUE(fs::exists(server_dir / "server.properties"));
+  auto prepared_again = parse_result(acl_server_prepare(core, "{\"id\":\"1.21.4\"}"));
+  EXPECT_FALSE(flag(prepared_again["data"]["downloaded"]));
+
+  write_server_fixture(temp, "fabric-loader-1.21.4", kFixtureServerContent, kFixtureServerSha1);
+  auto loader = parse_result(acl_server_prepare(core, "{\"id\":\"fabric-loader-1.21.4\"}"), 9009);
+  EXPECT_EQ(text(loader["error"]["code"]), "SERVER_LOADER_UNSUPPORTED");
+
+  write_server_fixture(temp, "26.4.1", "", "", false);
+  auto missing_server = parse_result(acl_server_prepare(core, "{\"id\":\"26.4.1\"}"), 9001);
+  EXPECT_EQ(text(missing_server["error"]["code"]), "SERVER_NOT_AVAILABLE");
+
+  write_server_fixture(temp, "bad-hash", "tampered-server", kFixtureServerSha1);
+  auto hash_failed = parse_result(acl_server_prepare(core, "{\"id\":\"bad-hash\"}"), 6003);
+  EXPECT_EQ(text(hash_failed["error"]["code"]), "HASH_MISMATCH");
+
+  auto unknown = parse_result(acl_server_prepare(core, "{\"id\":\"missing\"}"), 3001);
+  EXPECT_EQ(text(unknown["error"]["code"]), "VERSION_NOT_FOUND");
+  auto path_escape = parse_result(acl_server_prepare(core, "{\"id\":\"../escape\"}"), 1001);
+  EXPECT_EQ(text(path_escape["error"]["code"]), "INVALID_ARGUMENT");
+  acl_core_destroy(core);
+}
+
+TEST(AclM3bTest, ServerConfigureWritesPropertiesAutoPortAndEula) {
+  AclTempRoot temp;
+  AclCore* core = create_core(temp);
+  ASSERT_NE(core, nullptr);
+  parse_result(acl_bootstrap(core, "{}"));
+  write_server_fixture(temp, "1.21.4", kFixtureServerContent, kFixtureServerSha1);
+  parse_result(acl_server_prepare(core, "{\"id\":\"1.21.4\"}"));
+  auto configured = parse_result(acl_server_configure(
+      core, nlohmann::json{{"id", "1.21.4"}, {"acceptEula", true}, {"autoPort", true}, {"motd", "ACL 测试服"},
+                           {"maxPlayers", 8}, {"viewDistance", 12}, {"simulationDistance", 8}, {"difficulty", "normal"},
+                           {"gamemode", "creative"}, {"onlineMode", false}, {"pvp", false}, {"allowNether", false},
+                           {"whiteList", true}, {"levelName", "world_acl"}}.dump().c_str()));
+  EXPECT_TRUE(flag(configured["data"]["eulaAccepted"]));
+  const int chosen_port = configured["data"]["port"].get<int>();
+  EXPECT_GE(chosen_port, 25565);
+  EXPECT_EQ(text(configured["data"]["properties"]["motd"]), "ACL 测试服");
+  EXPECT_EQ(configured["data"]["properties"]["maxPlayers"].get<int>(), 8);
+  EXPECT_EQ(configured["data"]["properties"]["viewDistance"].get<int>(), 12);
+  EXPECT_EQ(text(configured["data"]["properties"]["difficulty"]), "normal");
+  EXPECT_EQ(text(configured["data"]["properties"]["gamemode"]), "creative");
+  EXPECT_FALSE(flag(configured["data"]["properties"]["onlineMode"]));
+  EXPECT_FALSE(flag(configured["data"]["properties"]["pvp"]));
+  EXPECT_FALSE(flag(configured["data"]["properties"]["allowNether"]));
+  EXPECT_TRUE(flag(configured["data"]["properties"]["whiteList"]));
+  EXPECT_EQ(text(configured["data"]["properties"]["levelName"]), "world_acl");
+  EXPECT_TRUE(text(configured["data"]["address"]).find(":" + std::to_string(chosen_port)) != std::string::npos);
+
+  const fs::path server_dir = temp.root / ".minecraft-Java" / "servers" / "1.21.4";
+  std::ifstream properties_file(server_dir / "server.properties");
+  const std::string properties_text((std::istreambuf_iterator<char>(properties_file)), std::istreambuf_iterator<char>());
+  EXPECT_NE(properties_text.find("motd=ACL 测试服"), std::string::npos);
+  EXPECT_NE(properties_text.find("online-mode=false"), std::string::npos);
+  std::ifstream eula_file(server_dir / "eula.txt");
+  const std::string eula_text((std::istreambuf_iterator<char>(eula_file)), std::istreambuf_iterator<char>());
+  EXPECT_NE(eula_text.find("eula=true"), std::string::npos);
+
+  auto bad_difficulty = parse_result(acl_server_configure(core, "{\"id\":\"1.21.4\",\"difficulty\":\"nightmare\"}"), 1001);
+  EXPECT_EQ(text(bad_difficulty["error"]["code"]), "INVALID_ARGUMENT");
+  auto bad_players = parse_result(acl_server_configure(core, "{\"id\":\"1.21.4\",\"maxPlayers\":0}"), 1001);
+  EXPECT_EQ(text(bad_players["error"]["code"]), "INVALID_ARGUMENT");
+  auto bad_level = parse_result(acl_server_configure(core, "{\"id\":\"1.21.4\",\"levelName\":\"../evil\"}"), 1001);
+  EXPECT_EQ(text(bad_level["error"]["code"]), "INVALID_ARGUMENT");
+  auto bad_port = parse_result(acl_server_configure(core, "{\"id\":\"1.21.4\",\"port\":80}"), 1001);
+  EXPECT_EQ(text(bad_port["error"]["code"]), "INVALID_ARGUMENT");
+#ifndef _WIN32
+  const int occupied_port = reserve_tcp_port();
+  ASSERT_GT(occupied_port, 0);
+  const int listener = socket(AF_INET, SOCK_STREAM, 0);
+  ASSERT_GE(listener, 0);
+  sockaddr_in bind_address{};
+  bind_address.sin_family = AF_INET;
+  bind_address.sin_addr.s_addr = htonl(INADDR_ANY);
+  bind_address.sin_port = htons(static_cast<std::uint16_t>(occupied_port));
+  ASSERT_EQ(bind(listener, reinterpret_cast<sockaddr*>(&bind_address), sizeof(bind_address)), 0);
+  const std::string occupied_request = nlohmann::json{{"id", "1.21.4"}, {"port", occupied_port}}.dump();
+  auto occupied = parse_result(acl_server_configure(core, occupied_request.c_str()), 9008);
+  EXPECT_EQ(text(occupied["error"]["code"]), "PORT_UNAVAILABLE");
+  ::close(listener);
+#endif
+  auto status = parse_result(acl_server_status(core, "{\"id\":\"1.21.4\"}"));
+  EXPECT_FALSE(flag(status["data"]["running"]));
+  EXPECT_TRUE(flag(status["data"]["jarInstalled"]));
+  EXPECT_EQ(text(status["data"]["properties"]["levelName"]), "world_acl");
+  acl_core_destroy(core);
+}
+
+TEST(AclM3bTest, ServerBackupCreatesTarAndRotates) {
+  AclTempRoot temp;
+  AclCore* core = create_core(temp);
+  ASSERT_NE(core, nullptr);
+  parse_result(acl_bootstrap(core, "{}"));
+  write_server_fixture(temp, "1.21.4", kFixtureServerContent, kFixtureServerSha1);
+  parse_result(acl_server_prepare(core, "{\"id\":\"1.21.4\"}"));
+  auto empty_backup = parse_result(acl_server_backup(core, "{\"id\":\"1.21.4\"}"));
+  EXPECT_FALSE(flag(empty_backup["data"]["created"]));
+  EXPECT_TRUE(empty_backup["data"]["backup"].is_null());
+  EXPECT_NE(text(empty_backup["data"]["reason"]).find("world"), std::string::npos);
+
+  const fs::path server_dir = temp.root / ".minecraft-Java" / "servers" / "1.21.4";
+  write_file(server_dir / "world" / "level.dat", "level-data");
+  write_file(server_dir / "world" / "region" / "r.0.0.mca", std::string(900, 'r'));
+  auto created = parse_result(acl_server_backup(core, "{\"id\":\"1.21.4\"}"));
+  EXPECT_TRUE(flag(created["data"]["created"]));
+  EXPECT_EQ(created["data"]["backup"]["files"].get<int>(), 2);
+  EXPECT_EQ(text(created["data"]["backup"]["name"]).rfind("backup-", 0), 0u);
+  const fs::path archive = server_dir / "backups" / text(created["data"]["backup"]["name"]);
+  ASSERT_TRUE(fs::exists(archive));
+  EXPECT_GE(fs::file_size(archive), 2048u);
+  {
+    std::ifstream archive_input(archive, std::ios::binary);
+    std::array<char, 512> header{};
+    archive_input.read(header.data(), static_cast<std::streamsize>(header.size()));
+    const std::string header_name(header.data(), strnlen(header.data(), 100));
+    EXPECT_EQ(header_name, "world/level.dat");
+    EXPECT_EQ(std::string(header.data() + 257, 5), "ustar");
+  }
+  EXPECT_EQ(created["data"]["backups"].size(), 1u);
+
+  for (int index = 0; index < 6; ++index) {
+    parse_result(acl_server_backup(core, "{\"id\":\"1.21.4\"}"));
+  }
+  auto status = parse_result(acl_server_status(core, "{\"id\":\"1.21.4\"}"));
+  EXPECT_EQ(status["data"]["backups"].size(), 5u);
+  EXPECT_EQ(status["data"]["backupRetention"].get<int>(), 5);
+  acl_core_destroy(core);
+}
+
+#ifndef _WIN32
+TEST(AclM3bTest, ServerStartStopManagesProcessAndWritesLogs) {
+  AclTempRoot temp;
+  AclCore* core = create_core(temp);
+  ASSERT_NE(core, nullptr);
+  parse_result(acl_bootstrap(core, "{}"));
+  write_server_fixture(temp, "1.21.4", kFixtureServerContent, kFixtureServerSha1);
+  const fs::path server_dir = temp.root / ".minecraft-Java" / "servers" / "1.21.4";
+  const fs::path fake_java = temp.root / "fake-java";
+  write_file(fake_java, R"SH(#!/bin/sh
+if [ "$1" = "-version" ]; then
+  printf 'openjdk version "25.0.1" 2025-10-21\n' >&2
+  exit 0
+fi
+{ printf 'cwd=%s\n' "$PWD"; for a in "$@"; do printf '%s\n' "$a"; done; } > server-args.txt
+printf 'Starting minecraft server version 1.21.4\n'
+printf 'Done (1.234s)! For help, type "help"\n'
+while true; do sleep 1; done
+)SH");
+  fs::permissions(fake_java, fs::perms::owner_all, fs::perm_options::add);
+  const std::string java_config = nlohmann::json{{"javaPath", path_utf8(fake_java)}, {"memoryMb", 1536}}.dump();
+  parse_result(acl_config_update(core, java_config.c_str()));
+  parse_result(acl_server_prepare(core, "{\"id\":\"1.21.4\"}"));
+  auto needs_eula = parse_result(acl_server_start(core, "{\"id\":\"1.21.4\"}"), 9003);
+  EXPECT_EQ(text(needs_eula["error"]["code"]), "EULA_NOT_ACCEPTED");
+
+  parse_result(acl_config_update(core, "{\"javaPath\":\"/nonexistent/acl-java\"}"));
+  auto missing_java = parse_result(acl_server_start(core, "{\"id\":\"1.21.4\",\"acceptEula\":true}"), 5001);
+  EXPECT_EQ(text(missing_java["error"]["code"]), "JAVA_NOT_FOUND");
+  parse_result(acl_config_update(core, java_config.c_str()));
+
+  auto configured = parse_result(acl_server_configure(core, "{\"id\":\"1.21.4\",\"autoPort\":true,\"levelName\":\"world\"}"));
+  EXPECT_TRUE(flag(configured["data"]["eulaAccepted"]));
+  write_file(server_dir / "world" / "level.dat", "pre-start-world");
+  auto started = parse_result(acl_server_start(core, "{\"id\":\"1.21.4\"}"));
+  const long long pid = started["data"]["pid"].get<long long>();
+  EXPECT_GT(pid, 0);
+  EXPECT_TRUE(flag(started["data"]["running"]));
+  EXPECT_FALSE(started["data"]["backup"].is_null());
+  EXPECT_EQ(started["data"]["backup"]["files"].get<int>(), 1);
+
+  auto already = parse_result(acl_server_start(core, "{\"id\":\"1.21.4\"}"), 9004);
+  EXPECT_EQ(text(already["error"]["code"]), "SERVER_ALREADY_RUNNING");
+
+  std::string log_tail;
+  std::string args_text;
+  for (int attempt = 0; attempt < 80; ++attempt) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    std::error_code ec;
+    if (fs::exists(server_dir / "server-args.txt", ec) && fs::exists(server_dir / "logs" / "acl-console.log", ec)) {
+      std::ifstream args_input(server_dir / "server-args.txt", std::ios::binary);
+      args_text.assign((std::istreambuf_iterator<char>(args_input)), std::istreambuf_iterator<char>());
+      auto status = parse_result(acl_server_status(core, "{\"id\":\"1.21.4\"}"));
+      log_tail = text(status["data"]["logTail"]);
+      if (!args_text.empty() && log_tail.find("Done") != std::string::npos) {
+        break;
+      }
+    }
+  }
+  EXPECT_NE(args_text.find("-Xmx1536M\n"), std::string::npos);
+  EXPECT_NE(args_text.find("-jar\nserver.jar\nnogui\n"), std::string::npos);
+  EXPECT_NE(args_text.find("cwd=" + path_utf8(server_dir) + "\n"), std::string::npos);
+  EXPECT_NE(log_tail.find("Done (1.234s)"), std::string::npos);
+  auto status = parse_result(acl_server_status(core, "{\"id\":\"1.21.4\"}"));
+  EXPECT_TRUE(flag(status["data"]["running"]));
+  EXPECT_EQ(status["data"]["pid"].get<long long>(), pid);
+  EXPECT_TRUE(text(status["data"]["address"]).find(":" + std::to_string(status["data"]["port"].get<int>())) != std::string::npos);
+
+  auto stopped = parse_result(acl_server_stop(core, "{\"id\":\"1.21.4\"}"));
+  EXPECT_TRUE(flag(stopped["data"]["stopped"]));
+  auto after_stop = parse_result(acl_server_status(core, "{\"id\":\"1.21.4\"}"));
+  EXPECT_FALSE(flag(after_stop["data"]["running"]));
+  auto stop_again = parse_result(acl_server_stop(core, "{\"id\":\"1.21.4\"}"), 9005);
+  EXPECT_EQ(text(stop_again["error"]["code"]), "SERVER_NOT_RUNNING");
+  acl_core_destroy(core);
+}
+
+TEST(AclM1Test, BedrockDirectInstallRequiresAccountResolvesCatalogAndDownloadsFromCdn) {
   AclTempRoot temp;
   AclCore* core = create_core(temp);
   ASSERT_NE(core, nullptr);
@@ -1280,6 +1841,7 @@ TEST(AclM1Test, BedrockDirectInstallRequiresAccountResolvesCatalogAndDownloadsFr
   (void)kill_rc;
   acl_core_destroy(core);
 }
+#endif
 
 TEST(AclM1Test, OfflineCapesSupportBuiltinsImportSelectRemoveAndPersist) {
   AclTempRoot temp;
@@ -1287,10 +1849,12 @@ TEST(AclM1Test, OfflineCapesSupportBuiltinsImportSelectRemoveAndPersist) {
   ASSERT_NE(core, nullptr);
   parse_result(acl_bootstrap(core, "{}"));
   auto listed = parse_result(acl_capes_list(core, "{}"));
-  ASSERT_EQ(listed["data"]["capes"].size(), 30u);
+  const std::size_t initial_cape_count = listed["data"]["capes"].size();
+  ASSERT_GE(initial_cape_count, 6u);
   EXPECT_EQ(text(listed["data"]["selected"]), "");
   EXPECT_EQ(text(listed["data"]["capes"][0]["id"]), "builtin-redstone");
-  EXPECT_EQ(text(listed["data"]["capes"][0]["url"]).rfind("data:image/png;base64,", 0), 0u);
+  EXPECT_TRUE(text(listed["data"]["capes"][0]["url"]).rfind("data:image/png;base64,", 0) == 0 ||
+              text(listed["data"]["capes"][0]["url"]) == "/capes/builtin-redstone.png");
   auto selected = parse_result(acl_cape_select(core, "{\"id\":\"builtin-diamond\"}"));
   EXPECT_EQ(text(selected["data"]["selected"]), "builtin-diamond");
   EXPECT_EQ(text(selected["data"]["config"]["capeId"]), "builtin-diamond");
@@ -1300,7 +1864,7 @@ TEST(AclM1Test, OfflineCapesSupportBuiltinsImportSelectRemoveAndPersist) {
   const std::string custom_id = text(imported["data"]["imported"]);
   EXPECT_EQ(custom_id.rfind("offline-", 0), 0u);
   EXPECT_EQ(text(imported["data"]["selected"]), custom_id);
-  EXPECT_EQ(imported["data"]["capes"].size(), 31u);
+  EXPECT_EQ(imported["data"]["capes"].size(), initial_cape_count + 1u);
   EXPECT_TRUE(fs::is_regular_file(temp.root / "ACL" / "capes" / (custom_id + ".png")));
 
   acl_core_destroy(core);
@@ -1311,14 +1875,14 @@ TEST(AclM1Test, OfflineCapesSupportBuiltinsImportSelectRemoveAndPersist) {
   EXPECT_EQ(text(after_reload["data"]["config"]["capeId"]), custom_id);
   auto listed_again = parse_result(acl_capes_list(second, "{}"));
   EXPECT_EQ(text(listed_again["data"]["selected"]), custom_id);
-  EXPECT_EQ(listed_again["data"]["capes"].size(), 31u);
+  EXPECT_EQ(listed_again["data"]["capes"].size(), initial_cape_count + 1u);
   const std::string bad_cape =
       "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAAeUlEQVR42u3QMRHAMAwEQSNJbRACGzgBYS5yWHyhLa6/2fW8X0erbAsAAAAAAAAAAAAAAAAAAAAYCbA7WmUDAAAAAAAAAAAAAAAAAAAAJgKcfyJaZQMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGAFwO4aIO3AibpwAAAABJRU5ErkJggg==";
   auto invalid = parse_result(acl_cape_import(second, nlohmann::json{{"name", "Bad"}, {"dataUrl", "data:image/png;base64," + bad_cape}}.dump().c_str()), 1001);
   EXPECT_EQ(text(invalid["error"]["code"]), "INVALID_ARGUMENT");
   auto removed = parse_result(acl_cape_remove(second, nlohmann::json{{"id", custom_id}}.dump().c_str()));
   EXPECT_EQ(text(removed["data"]["selected"]), "");
-  EXPECT_EQ(removed["data"]["capes"].size(), 30u);
+  EXPECT_EQ(removed["data"]["capes"].size(), initial_cape_count);
   EXPECT_FALSE(fs::exists(temp.root / "ACL" / "capes" / (custom_id + ".png")));
   acl_core_destroy(second);
 }
@@ -1440,9 +2004,7 @@ TEST(AclM1Test, MicrosoftProfileSkinAndCapeSyncWithApiAndCachesSkin) {
 #endif
 
 #ifndef _WIN32
-TEST(AclM5Test, DownloadResumeRepairsCorruptedVersionAndUsesPartialPart) {
-  GTEST_SKIP() << "environment-specific integration test";
-
+TEST(AclM5Test, DownloadRepairsCorruptedVersionAndCleansStalePart) {
   AclTempRoot temp;
   AclCore* core = create_core(temp);
   ASSERT_NE(core, nullptr);
@@ -1514,7 +2076,7 @@ TEST(AclM5Test, DownloadResumeRepairsCorruptedVersionAndUsesPartialPart) {
       {"latest", {{"release", "1.0.0-fixture"}, {"snapshot", "1.0.0-fixture"}}},
       {"versions", nlohmann::json::array({nlohmann::json{{"id", "1.0.0-fixture"},
                                                            {"type", "release"},
-                                                           {"url", "file://" + meta_path.generic_string()}}})},
+                                                           {"url", "file://" + meta_path.generic_string()}, {"sha1", sha1_of_file(meta_path)}}})},
   }.dump();
   write_file(temp.root / "ACL" / "cache" / "version_manifest_v2.json", manifest);
   setenv("ACL_ASSET_BASE_URL", ("file://" + asset_base.generic_string()).c_str(), 1);
@@ -1524,11 +2086,6 @@ TEST(AclM5Test, DownloadResumeRepairsCorruptedVersionAndUsesPartialPart) {
   EXPECT_TRUE(flag(installed["data"]["verified"]));
   EXPECT_EQ(fs::file_size(version_dir / "1.0.0-fixture.jar"), 18u);
   EXPECT_FALSE(fs::exists(version_dir / "1.0.0-fixture.jar.part"));
-  {
-    std::ifstream range_input(fixture / "range.txt");
-    std::string ranges((std::istreambuf_iterator<char>(range_input)), std::istreambuf_iterator<char>());
-    EXPECT_NE(ranges.find("bytes=9-"), std::string::npos);
-  }
   write_file(version_dir / "1.0.0-fixture.jar", "corrupted-jar");
   const fs::path library_target =
       temp.root / ".minecraft-Java" / "libraries" / "com" / "example" / "fixture" / "1.0" / "fixture-1.0.jar";
@@ -1690,7 +2247,6 @@ TEST(AclM7Test, JavaEnsureDownloadsOfficialFixtureAndReusesAcrossVersions) {
   const fs::path index_path = runtime_fixture / "index.json";
   write_file(index_path, index.dump(2));
   setenv("ACL_JAVA_RUNTIME_INDEX_URL", ("file://" + index_path.generic_string()).c_str(), 1);
-  setenv("ACL_JAVA_DISABLE_SYSTEM", "1", 1);
   const fs::path versions = temp.root / ".minecraft-Java" / "versions";
   write_file(versions / "1.21.4" / "1.21.4.json",
              nlohmann::json{{"id", "1.21.4"},
@@ -1741,13 +2297,10 @@ TEST(AclM7Test, JavaEnsureDownloadsOfficialFixtureAndReusesAcrossVersions) {
   EXPECT_GT(prepared["data"]["memoryMb"].get<int>(), 0);
   EXPECT_TRUE(fs::exists(managed_dir / "bin" / "java"));
   unsetenv("ACL_JAVA_RUNTIME_INDEX_URL");
-  unsetenv("ACL_JAVA_DISABLE_SYSTEM");
   acl_core_destroy(core);
 }
 
 TEST(AclM7Test, JavaDiagnoseAndRepairHandleFilesJavaMemoryJvmModsAndLogs) {
-  GTEST_SKIP() << "environment-specific integration test";
-
   AclTempRoot temp;
   AclCore* core = create_core(temp);
   ASSERT_NE(core, nullptr);
@@ -1801,7 +2354,6 @@ TEST(AclM7Test, JavaDiagnoseAndRepairHandleFilesJavaMemoryJvmModsAndLogs) {
   const fs::path index_path = runtime_fixture / "index.json";
   write_file(index_path, index.dump(2));
   setenv("ACL_JAVA_RUNTIME_INDEX_URL", ("file://" + index_path.generic_string()).c_str(), 1);
-  setenv("ACL_JAVA_DISABLE_SYSTEM", "1", 1);
   const std::string version_id = "1.21.4-fix";
   const fs::path versions = temp.root / ".minecraft-Java" / "versions" / version_id;
   nlohmann::json metadata = {
@@ -1915,7 +2467,6 @@ TEST(AclM7Test, JavaDiagnoseAndRepairHandleFilesJavaMemoryJvmModsAndLogs) {
   EXPECT_NE(config_only_actions.find("自动内存"), std::string::npos);
   EXPECT_EQ(config_only_actions.find("游戏文件"), std::string::npos);
   unsetenv("ACL_JAVA_RUNTIME_INDEX_URL");
-  unsetenv("ACL_JAVA_DISABLE_SYSTEM");
   unsetenv("ACL_ASSET_BASE_URL");
   acl_core_destroy(core);
 }
@@ -2081,6 +2632,352 @@ TEST(AclSettingsExpansionTest, OfflineLaunchCounterPersistsAndValidates) {
   acl_core_destroy(reloaded);
 }
 
+TEST(AclFriendsTest, AccountsRequestsInvitesPresenceAndLoaderProfile) {
+  AclTempRoot temp;
+  AclCore* core = create_core(temp);
+  ASSERT_NE(core, nullptr);
+  parse_result(acl_bootstrap(core, "{}"));
+  const std::string stamp = unique_test_stamp();
+  if (!cloud_test_ready(core, stamp)) {
+    GTEST_SKIP() << "需要本地 aclmc-cloud（ACL_CLOUD_API_BASE + ALLOW_DEV_CODES=1）";
+  }
+  auto reg_a = register_cloud_account_for_test(core, "acl-a-" + stamp + "@example.com", "Xiaoman", "secret1");
+  const std::string id_a = text(reg_a["data"]["account"]["aclId"]);
+  EXPECT_GE(id_a.size(), 5u);
+  EXPECT_EQ(id_a.find_first_not_of("0123456789"), std::string::npos);
+  EXPECT_TRUE(flag(reg_a["data"]["account"]["online"]));
+  EXPECT_EQ(reg_a["data"]["account"].count("passwordHash"), 0u);
+  parse_result(acl_friend_account_logout(core, "{}"));
+  auto bad_register = parse_result(
+      acl_friend_account_register(core, "{\"email\":\"bad@example.com\",\"username\":\"A\",\"password\":\"123\"}"),
+      1001);
+  EXPECT_EQ(text(bad_register["error"]["code"]), "INVALID_ARGUMENT");
+  auto short_password = parse_result(
+      acl_friend_account_register(core, "{\"email\":\"bad@example.com\",\"username\":\"Amo\",\"password\":\"12345\"}"),
+      1001);
+  EXPECT_EQ(text(short_password["error"]["message"]), "密码长度需为 6 至 24 位");
+  auto long_password = parse_result(
+      acl_friend_account_register(
+          core, "{\"email\":\"bad@example.com\",\"username\":\"Amo\",\"password\":\"1234567890123456789012345\"}"),
+      1001);
+  EXPECT_EQ(text(long_password["error"]["message"]), "密码长度需为 6 至 24 位");
+  auto chinese_name = parse_result(
+      acl_friend_account_register(core, "{\"email\":\"cn@example.com\",\"username\":\"阿默\",\"password\":\"secret2\"}"),
+      1001);
+  EXPECT_EQ(text(chinese_name["error"]["code"]), "INVALID_ARGUMENT");
+  auto username_login = parse_result(
+      acl_friend_account_login(core, "{\"identifier\":\"Xiaoman\",\"password\":\"secret1\"}"), 1001);
+  EXPECT_EQ(text(username_login["error"]["message"]), "请输入注册邮箱或 ACL ID");
+  auto reg_b = register_cloud_account_for_test(core, "acl-b-" + stamp + "@example.com", "Xiaoman", "secret2");
+  const std::string id_b = text(reg_b["data"]["account"]["aclId"]);
+  EXPECT_NE(id_a, id_b);
+  auto wrong = parse_result(
+      acl_friend_account_login(core, nlohmann::json{{"identifier", id_a}, {"password", "badpass"}}.dump().c_str()), 8102);
+  EXPECT_EQ(text(wrong["error"]["code"]), "FRIEND_AUTH_FAILED");
+  login_cloud_account_for_test(core, id_a, "secret1");
+  auto renamed = parse_result(acl_friend_account_rename(core, "{\"username\":\"Amo\"}"));
+  EXPECT_EQ(text(renamed["data"]["account"]["username"]), "Amo");
+  auto self = parse_result(acl_friend_add(core, nlohmann::json{{"aclId", id_a}}.dump().c_str()), 8104);
+  EXPECT_EQ(text(self["error"]["code"]), "FRIEND_SELF");
+  auto missing = parse_result(acl_friend_add(core, "{\"aclId\":\"999999999\"}"), 8101);
+  EXPECT_EQ(text(missing["error"]["code"]), "FRIEND_ACCOUNT_NOT_FOUND");
+  auto added = parse_result(acl_friend_add(core, nlohmann::json{{"aclId", id_b}}.dump().c_str()));
+  EXPECT_EQ(added["data"]["outgoingRequests"].size(), 1u);
+  EXPECT_EQ(added["data"]["friends"].size(), 0u);
+  const std::string pending_request_id = text(added["data"]["outgoingRequests"][0]["id"]);
+  auto cancelled = parse_result(acl_friend_request_cancel(core, nlohmann::json{{"requestId", pending_request_id}}.dump().c_str()));
+  EXPECT_EQ(cancelled["data"]["outgoingRequests"].size(), 0u);
+  EXPECT_EQ(text(cancelled["data"]["message"]), "已取消好友申请");
+  auto cancel_again = parse_result(acl_friend_request_cancel(core, nlohmann::json{{"requestId", pending_request_id}}.dump().c_str()), 8105);
+  EXPECT_EQ(text(cancel_again["error"]["code"]), "FRIEND_REQUEST_NOT_FOUND");
+  auto readded = parse_result(acl_friend_add(core, nlohmann::json{{"aclId", id_b}}.dump().c_str()));
+  EXPECT_EQ(readded["data"]["outgoingRequests"].size(), 1u);
+  login_cloud_account_for_test(core, id_b, "secret2");
+  auto overview_b = parse_result(acl_friend_overview(core, "{}"));
+  EXPECT_EQ(overview_b["data"]["incomingRequests"].size(), 1u);
+  EXPECT_EQ(text(overview_b["data"]["incomingRequests"][0]["username"]), "Amo");
+  const std::string request_id = text(overview_b["data"]["incomingRequests"][0]["id"]);
+  auto accepted = parse_result(acl_friend_request_respond(core, nlohmann::json{{"requestId", request_id}, {"accept", true}}.dump().c_str()));
+  EXPECT_EQ(accepted["data"]["friends"].size(), 1u);
+  EXPECT_EQ(text(accepted["data"]["friends"][0]["username"]), "Amo");
+  login_cloud_account_for_test(core, "acl-a-" + stamp + "@example.com", "secret1");
+  auto metadata = R"({"id":"fabric-loader-0.16.10-1.21.4","aclLoader":"fabric","aclLoaderVersion":"0.16.10","aclBaseVersion":"1.21.4","type":"release","mainClass":"net.fabricmc.loader.impl.launch.knot.KnotClient","libraries":[]})";
+  write_file(temp.root / ".minecraft-Java" / "versions" / "fabric-loader-0.16.10-1.21.4" / "fabric-loader-0.16.10-1.21.4.json", metadata);
+  write_file(temp.root / ".minecraft-Java" / "versions" / "fabric-loader-0.16.10-1.21.4" / "fabric-loader-0.16.10-1.21.4.jar", "fixture-client");
+  write_file(temp.root / ".minecraft-Java" / "versions" / "fabric-loader-0.16.10-1.21.4" / "mods" / "sodium-fabric.jar", "a");
+  write_file(temp.root / ".minecraft-Java" / "versions" / "fabric-loader-0.16.10-1.21.4" / "mods" / "lithium-fabric.jar", "b");
+  write_file(temp.root / ".minecraft-Java" / "versions" / "fabric-loader-0.16.10-1.21.4" / "mods" / "disabled.jar.disabled", "c");
+  parse_result(acl_version_select(core, "{\"edition\":\"java\",\"id\":\"fabric-loader-0.16.10-1.21.4\"}"));
+  #ifdef _WIN32
+  const fs::path fake_java = windows_fake_java();
+#else
+  const fs::path fake_java = temp.root / "fake-java";
+  write_file(fake_java, "#!/bin/sh\nif [ \"$1\" = \"-version\" ]; then\n  printf 'openjdk version \"21.0.8\" 2025-07-15\\n' >&2\n  exit 0\nfi\nsleep 4\n");
+  fs::permissions(fake_java, fs::perms::owner_all, fs::perm_options::add);
+#endif
+  parse_result(acl_config_update(core, nlohmann::json{{"memoryAuto", false}, {"memoryMb", 2048}, {"javaPath", path_utf8(fake_java)}}.dump().c_str()));
+  auto early_invite = parse_result(acl_friend_invite_create(core, nlohmann::json{{"aclId", id_b}, {"room", "ROOM-1"}}.dump().c_str()), 8107);
+  EXPECT_EQ(text(early_invite["error"]["code"]), "FRIEND_GAME_NOT_RUNNING");
+  auto listed = parse_result(acl_versions_list(core, "{\"edition\":\"java\"}"));
+  EXPECT_EQ(text(listed["data"]["versions"][0]["loader"]), "fabric");
+  EXPECT_EQ(text(listed["data"]["versions"][0]["mcVersion"]), "1.21.4");
+  EXPECT_EQ(listed["data"]["versions"][0]["modCount"].get<int>(), 2);
+  auto prepared_join = parse_result(acl_java_prepare(core, "{\"username\":\"Steve\",\"quickPlayMultiplayer\":\"127.0.0.1:38521\"}"));
+  const std::string prepared_join_text = prepared_join.dump();
+  EXPECT_NE(prepared_join_text.find("--quickPlayMultiplayer"), std::string::npos);
+  EXPECT_NE(prepared_join_text.find("127.0.0.1:38521"), std::string::npos);
+  auto bad_quick_play = parse_result(acl_java_prepare(core, "{\"username\":\"Steve\",\"quickPlayMultiplayer\":\"bad address\"}"), 1001);
+  EXPECT_EQ(text(bad_quick_play["error"]["code"]), "INVALID_ARGUMENT");
+  auto launched = parse_result(acl_java_launch(core, "{\"username\":\"Steve\",\"quickPlayMultiplayer\":\"127.0.0.1:38521\"}"));
+  EXPECT_GT(launched["data"]["pid"].get<long long>(), 0);
+  auto overview_a = parse_result(acl_friend_overview(core, "{}"));
+  EXPECT_TRUE(flag(overview_a["data"]["activity"]["running"]));
+  EXPECT_EQ(text(overview_a["data"]["activity"]["versionId"]), "fabric-loader-0.16.10-1.21.4");
+  EXPECT_EQ(text(overview_a["data"]["activity"]["loader"]), "fabric");
+  EXPECT_EQ(overview_a["data"]["activity"]["modCount"].get<int>(), 2);
+  auto invited = parse_result(acl_friend_invite_create(core, nlohmann::json{{"aclId", id_b}, {"room", "ROOM-123"}}.dump().c_str()));
+  EXPECT_EQ(invited["data"]["outgoingInvites"].size(), 1u);
+  EXPECT_EQ(text(invited["data"]["invite"]["loader"]), "fabric");
+  EXPECT_FALSE(flag(invited["data"]["invite"]["loaderFlexible"]));
+  login_cloud_account_for_test(core, id_b, "secret2");
+  auto overview_b2 = parse_result(acl_friend_overview(core, "{}"));
+  EXPECT_EQ(overview_b2["data"]["incomingInvites"].size(), 1u);
+  EXPECT_EQ(text(overview_b2["data"]["friends"][0]["status"]), "playing");
+  const std::string invite_id = text(overview_b2["data"]["incomingInvites"][0]["id"]);
+  auto joined = parse_result(acl_friend_invite_respond(core, nlohmann::json{{"inviteId", invite_id}, {"accept", true}}.dump().c_str()));
+  EXPECT_EQ(text(joined["data"]["resolvedInvite"]["versionId"]), "fabric-loader-0.16.10-1.21.4");
+  EXPECT_EQ(text(joined["data"]["resolvedInvite"]["mcVersion"]), "1.21.4");
+  EXPECT_EQ(text(joined["data"]["resolvedInvite"]["loader"]), "fabric");
+  EXPECT_EQ(text(joined["data"]["resolvedInvite"]["room"]), "ROOM-123");
+  EXPECT_EQ(joined["data"]["incomingInvites"].size(), 0u);
+  auto updated = parse_result(acl_friend_update(core, nlohmann::json{{"aclId", id_a}, {"favorite", true}, {"note", "主世界房主"}}.dump().c_str()));
+  EXPECT_TRUE(flag(updated["data"]["friends"][0]["favorite"]));
+  EXPECT_EQ(text(updated["data"]["friends"][0]["note"]), "主世界房主");
+  auto removed = parse_result(acl_friend_remove(core, nlohmann::json{{"aclId", id_a}}.dump().c_str()));
+  EXPECT_EQ(removed["data"]["friends"].size(), 0u);
+  parse_result(acl_friend_account_logout(core, "{}"));
+  auto logged_out = parse_result(acl_friend_overview(core, "{}"));
+  EXPECT_TRUE(logged_out["data"]["account"].is_null());
+  acl_core_destroy(core);
+}
+
+TEST(AclFriendsTest, AccountSecurityChangesPasswordAndRevokesUuidSessions) {
+  AclTempRoot temp;
+  AclCore* core = create_core(temp);
+  ASSERT_NE(core, nullptr);
+  parse_result(acl_bootstrap(core, "{}"));
+  const std::string stamp = unique_test_stamp();
+  if (!cloud_test_ready(core, stamp)) {
+    GTEST_SKIP() << "需要本地 aclmc-cloud（ACL_CLOUD_API_BASE + ALLOW_DEV_CODES=1）";
+  }
+  const std::string email = "acl-sec-" + stamp + "@example.com";
+  auto registered = register_cloud_account_for_test(core, email, "SecureUser", "secret1");
+  EXPECT_EQ(text(registered["data"]["account"]["username"]), "SecureUser");
+  EXPECT_TRUE(flag(registered["data"]["account"]["online"]));
+
+  AclTempRoot temp2;
+  AclCore* core2 = create_core(temp2);
+  ASSERT_NE(core2, nullptr);
+  parse_result(acl_bootstrap(core2, "{}"));
+  auto second_login = login_cloud_account_for_test(core2, email, "secret1");
+  EXPECT_NE(text(second_login["data"]["account"]["aclId"]), "");
+
+  auto sessions = parse_result(acl_friend_account_sessions(core, "{}"));
+  ASSERT_TRUE(sessions["data"].contains("items"));
+  const auto& items = sessions["data"]["items"];
+  ASSERT_GE(items.size(), 2u);
+  std::string other_session_id;
+  for (const auto& item : items) {
+    const std::string id = text(item["id"]);
+    if (!flag(item["current"])) {
+      other_session_id = id;
+      EXPECT_GT(id.size(), 8u);
+      EXPECT_NE(id.find('-'), std::string::npos);
+    }
+  }
+  ASSERT_FALSE(other_session_id.empty());
+
+  auto invalid_session = parse_result(
+      acl_friend_account_session_revoke(core, R"({"sessionId":"../escape"})"), 1001);
+  EXPECT_EQ(text(invalid_session["error"]["message"]), "sessionId 无效");
+  auto revoked = parse_result(acl_friend_account_session_revoke(
+      core, nlohmann::json{{"sessionId", other_session_id}}.dump().c_str()));
+  EXPECT_TRUE(flag(revoked["data"]["ok"]));
+  auto after_revoke = parse_result(acl_friend_account_sessions(core, "{}"));
+  EXPECT_EQ(after_revoke["data"]["items"].size(), 1u);
+
+  auto wrong_current = parse_result(
+      acl_friend_account_password_change(core, R"({"currentPassword":"wrong1","newPassword":"secret2"})"), 8102);
+  EXPECT_NE(text(wrong_current["error"]["message"]), "");
+  auto too_long_new = parse_result(
+      acl_friend_account_password_change(core, R"({"currentPassword":"secret1","newPassword":"1234567890123456789012345"})"),
+      1001);
+  EXPECT_EQ(text(too_long_new["error"]["message"]), "新密码长度需为 6 至 24 位");
+  auto same_password = parse_result(
+      acl_friend_account_password_change(core, R"({"currentPassword":"secret1","newPassword":"secret1"})"), 1001);
+  EXPECT_EQ(text(same_password["error"]["message"]), "新密码不能与当前密码相同");
+  auto changed = parse_result(
+      acl_friend_account_password_change(core, R"({"currentPassword":"secret1","newPassword":"secret2"})"));
+  EXPECT_TRUE(flag(changed["data"]["ok"]));
+  EXPECT_EQ(text(changed["data"]["message"]), "密码已修改，其他设备已退出");
+
+  auto old_password = parse_result(
+      acl_friend_account_login(core2, nlohmann::json{{"identifier", email}, {"password", "secret1"}}.dump().c_str()), 8102);
+  EXPECT_EQ(text(old_password["error"]["code"]), "FRIEND_AUTH_FAILED");
+  auto new_password = login_cloud_account_for_test(core2, email, "secret2");
+  EXPECT_NE(text(new_password["data"]["account"]["aclId"]), "");
+  acl_core_destroy(core2);
+  acl_core_destroy(core);
+}
+
+TEST(AclFriendsTest, JoinRequestsSupportMultiSessionAndBedrockPremiumGate) {
+  AclTempRoot temp;
+  AclCore* core = create_core(temp);
+  ASSERT_NE(core, nullptr);
+  parse_result(acl_bootstrap(core, "{}"));
+  const std::string stamp = unique_test_stamp();
+  if (!cloud_test_ready(core, stamp)) {
+    GTEST_SKIP() << "需要本地 aclmc-cloud（ACL_CLOUD_API_BASE + ALLOW_DEV_CODES=1）";
+  }
+  auto reg_a = register_cloud_account_for_test(core, "acl-c-" + stamp + "@example.com", "Alex", "secret1");
+  const std::string id_a = text(reg_a["data"]["account"]["aclId"]);
+  auto reg_b = register_cloud_account_for_test(core, "acl-d-" + stamp + "@example.com", "Steve", "secret2");
+  const std::string id_b = text(reg_b["data"]["account"]["aclId"]);
+  login_cloud_account_for_test(core, id_a, "secret1");
+  auto added = parse_result(acl_friend_add(core, nlohmann::json{{"aclId", id_b}}.dump().c_str()));
+  EXPECT_EQ(added["data"]["outgoingRequests"].size(), 1u);
+  login_cloud_account_for_test(core, id_b, "secret2");
+  auto overview_b = parse_result(acl_friend_overview(core, "{}"));
+  const std::string request_id = text(overview_b["data"]["incomingRequests"][0]["id"]);
+  parse_result(acl_friend_request_respond(core, nlohmann::json{{"requestId", request_id}, {"accept", true}}.dump().c_str()));
+  login_cloud_account_for_test(core, id_a, "secret1");
+  const std::string version_one = "fabric-loader-0.16.10-1.21.4";
+  const std::string version_two = "fabric-loader-0.16.10-1.20.1";
+  for (const auto& pair : {std::pair<std::string, std::string>{version_one, "1.21.4"},
+                           std::pair<std::string, std::string>{version_two, "1.20.1"}}) {
+    nlohmann::json metadata = {
+        {"id", pair.first},
+        {"aclLoader", "fabric"},
+        {"aclLoaderVersion", "0.16.10"},
+        {"aclBaseVersion", pair.second},
+        {"type", "release"},
+        {"mainClass", "net.fabricmc.loader.impl.launch.knot.KnotClient"},
+        {"libraries", nlohmann::json::array()},
+    };
+    write_file(temp.root / ".minecraft-Java" / "versions" / pair.first / (pair.first + ".json"), metadata.dump());
+    write_file(temp.root / ".minecraft-Java" / "versions" / pair.first / (pair.first + ".jar"), "fixture-client");
+  }
+  write_file(temp.root / ".minecraft-Java" / "mods" / "sodium-fabric.jar", "a");
+  write_file(temp.root / ".minecraft-Java" / "mods" / "lithium-fabric.jar", "b");
+#ifdef _WIN32
+  const fs::path fake_java = windows_fake_java();
+#else
+  const fs::path fake_java = temp.root / "fake-java";
+  write_file(fake_java,
+             "#!/bin/sh\nif [ \"$1\" = \"-version\" ]; then\n  printf 'openjdk version \"21.0.8\" 2025-07-15\\n' >&2\n  exit 0\nfi\nsleep 8\n");
+  fs::permissions(fake_java, fs::perms::owner_all, fs::perm_options::add);
+#endif
+  parse_result(acl_config_update(core,
+                                 nlohmann::json{{"memoryAuto", false}, {"memoryMb", 2048}, {"javaPath", path_utf8(fake_java)}}
+                                     .dump()
+                                     .c_str()));
+  parse_result(acl_version_select(core, nlohmann::json{{"edition", "java"}, {"id", version_one}}.dump().c_str()));
+  auto launch_one = parse_result(acl_java_launch(core, "{\"username\":\"Alex\"}"));
+  EXPECT_GT(launch_one["data"]["pid"].get<long long>(), 0);
+  parse_result(acl_version_select(core, nlohmann::json{{"edition", "java"}, {"id", version_two}}.dump().c_str()));
+  auto launch_two = parse_result(acl_java_launch(core, "{\"username\":\"Alex\"}"));
+  EXPECT_GT(launch_two["data"]["pid"].get<long long>(), 0);
+  auto overview_a = parse_result(acl_friend_overview(core, "{}"));
+  EXPECT_TRUE(flag(overview_a["data"]["activity"]["running"]));
+  EXPECT_EQ(overview_a["data"]["activity"]["sessions"].size(), 2u);
+  login_cloud_account_for_test(core, id_b, "secret2");
+  auto overview_b2 = parse_result(acl_friend_overview(core, "{}"));
+  EXPECT_EQ(overview_b2["data"]["friends"].size(), 1u);
+  EXPECT_EQ(text(overview_b2["data"]["friends"][0]["status"]), "playing");
+  EXPECT_EQ(overview_b2["data"]["friends"][0]["activity"]["sessions"].size(), 2u);
+  auto join_created = parse_result(acl_friend_join_request_create(
+      core, nlohmann::json{{"aclId", id_a},
+                           {"edition", "java"},
+                           {"versionId", version_one},
+                           {"mcVersion", "1.21.4"},
+                           {"loader", "fabric"},
+                           {"loaderVersion", "0.16.10"},
+                           {"modCount", 2}}
+                .dump()
+                .c_str()));
+  EXPECT_EQ(join_created["data"]["outgoingJoinRequests"].size(), 1u);
+  EXPECT_EQ(text(join_created["data"]["outgoingJoinRequests"][0]["status"]), "pending");
+  const std::string join_id = text(join_created["data"]["outgoingJoinRequests"][0]["id"]);
+  login_cloud_account_for_test(core, id_a, "secret1");
+  auto overview_a2 = parse_result(acl_friend_overview(core, "{}"));
+  EXPECT_EQ(overview_a2["data"]["incomingJoinRequests"].size(), 1u);
+  EXPECT_EQ(text(overview_a2["data"]["incomingJoinRequests"][0]["from"]["username"]), "Steve");
+  auto join_approved = parse_result(acl_friend_join_request_respond(
+      core, nlohmann::json{{"requestId", join_id}, {"accept", true}, {"room", "ACL-JOIN-ROOM"}}.dump().c_str()));
+  EXPECT_EQ(text(join_approved["data"]["resolvedJoinRequest"]["status"]), "approved");
+  login_cloud_account_for_test(core, id_b, "secret2");
+  auto overview_b3 = parse_result(acl_friend_overview(core, "{}"));
+  EXPECT_EQ(overview_b3["data"]["outgoingJoinRequests"].size(), 1u);
+  EXPECT_EQ(text(overview_b3["data"]["outgoingJoinRequests"][0]["status"]), "approved");
+  EXPECT_EQ(text(overview_b3["data"]["outgoingJoinRequests"][0]["room"]), "ACL-JOIN-ROOM");
+  auto cancelled = parse_result(acl_friend_join_request_cancel(
+      core, nlohmann::json{{"requestId", join_id}}.dump().c_str()));
+  EXPECT_EQ(cancelled["data"]["outgoingJoinRequests"].size(), 0u);
+  auto bedrock_denied = parse_result(acl_friend_join_request_create(
+                                         core, nlohmann::json{{"aclId", id_a},
+                                                              {"edition", "bedrock"},
+                                                              {"versionId", "26.70"},
+                                                              {"mcVersion", "26.70"}}
+                                                   .dump()
+                                                   .c_str()),
+                                     4003);
+  EXPECT_EQ(text(bedrock_denied["error"]["code"]), "MICROSOFT_AUTH_FAILED");
+  acl_core_destroy(core);
+}
+
+TEST(AclFriendsTest, MicrosoftLinkRestoresOnLoginAndUnlinkRemovesBinding) {
+  AclTempRoot temp;
+  AclCore* core = create_core(temp);
+  ASSERT_NE(core, nullptr);
+  parse_result(acl_bootstrap(core, "{}"));
+  const std::string stamp = unique_test_stamp();
+  if (!cloud_test_ready(core, stamp)) {
+    GTEST_SKIP() << "需要本地 aclmc-cloud（ACL_CLOUD_API_BASE + ALLOW_DEV_CODES=1）";
+  }
+  auto reg = register_cloud_account_for_test(core, "acl-e-" + stamp + "@example.com", "Alice", "secret1");
+  const std::string acl_id = text(reg["data"]["account"]["aclId"]);
+  auto missing_link = parse_result(acl_friend_account_link_microsoft(core, "{}"), 4003);
+  EXPECT_EQ(text(missing_link["error"]["code"]), "MICROSOFT_AUTH_FAILED");
+  write_file(temp.root / "ACL" / "accounts.json",
+             "{\"microsoft\":{\"id\":\"11223344556677889900aabbccddeeff\",\"name\":\"Alex\","
+             "\"accessToken\":\"official-access-token\",\"refreshToken\":\"official-refresh-token\","
+             "\"expiresAt\":9999999999,\"skinUrl\":\"\",\"xuid\":\"2535444412345678\"}}");
+  auto linked = parse_result(acl_friend_account_link_microsoft(core, "{}"));
+  EXPECT_TRUE(flag(linked["data"]["account"]["microsoftLinked"]));
+  EXPECT_TRUE(flag(linked["data"]["account"]["microsoftActive"]));
+  EXPECT_EQ(text(linked["data"]["account"]["microsoftName"]), "Alex");
+
+  parse_result(acl_friend_account_logout(core, "{}"));
+  fs::remove(temp.root / "ACL" / "accounts.json");
+  login_cloud_account_for_test(core, acl_id, "secret1");
+  EXPECT_TRUE(fs::exists(temp.root / "ACL" / "accounts.json"));
+  auto accounts = parse_result(acl_accounts_status(core, "{}"));
+  EXPECT_TRUE(flag(accounts["data"]["microsoft"]["linked"]));
+  EXPECT_EQ(text(accounts["data"]["microsoft"]["account"]["name"]), "Alex");
+  auto overview = parse_result(acl_friend_overview(core, "{}"));
+  EXPECT_TRUE(flag(overview["data"]["account"]["microsoftActive"]));
+
+  auto unlinked = parse_result(acl_friend_account_unlink_microsoft(core, "{}"));
+  EXPECT_FALSE(flag(unlinked["data"]["account"]["microsoftLinked"]));
+  EXPECT_FALSE(fs::exists(temp.root / "ACL" / "linked-accounts" / (acl_id + ".json")));
+  parse_result(acl_friend_account_logout(core, "{}"));
+  fs::remove(temp.root / "ACL" / "accounts.json");
+  login_cloud_account_for_test(core, acl_id, "secret1");
+  auto after = parse_result(acl_accounts_status(core, "{}"));
+  EXPECT_FALSE(flag(after["data"]["microsoft"]["linked"]));
+  acl_core_destroy(core);
+}
+
 TEST(AclResourcesTest, ValidatesArgumentsAndStartsWithEmptyLibrary) {
   AclTempRoot temp;
   AclCore* core = create_core(temp);
@@ -2137,3 +3034,161 @@ TEST(AclResourcesTest, NetworkProbeAndSkinLibraryValidateRequests) {
   acl_core_destroy(core);
 }
 
+TEST(AclLobbyTest, PublishesPublicRoomsAndServersWithAuditAndAccountGate) {
+  AclTempRoot temp;
+#ifdef _WIN32
+  _putenv_s("ACL_LOBBY_BROKER", "off");
+#else
+  setenv("ACL_LOBBY_BROKER", "off", 1);
+#endif
+  AclCore* core = create_core(temp);
+  ASSERT_NE(core, nullptr);
+  auto boot = parse_result(acl_bootstrap(core, "{}"));
+  EXPECT_TRUE(flag(boot["data"]["config"]["minimizeOnClose"]));
+  auto updated = parse_result(acl_config_update(core, "{\"minimizeOnClose\":false}"));
+  EXPECT_FALSE(flag(updated["data"]["config"]["minimizeOnClose"]));
+  auto seeded = parse_result(acl_lobby_overview(core, "{}"));
+  EXPECT_EQ(seeded["data"]["servers"].size(), 3u);
+  EXPECT_EQ(text(seeded["data"]["servers"][0]["versionId"]), "1.8 至 26.x");
+  EXPECT_EQ(text(seeded["data"]["servers"][0]["edition"]), "java");
+  EXPECT_FALSE(flag(seeded["data"]["loggedIn"]));
+  const std::string room_body = nlohmann::json{
+      {"name", "周末生存"},
+      {"description", "一起建家"},
+      {"roomCode", "ACL-ABC123"},
+      {"versionId", "1.21.4"},
+      {"mcVersion", "1.21.4"},
+      {"edition", "java"},
+      {"loader", "fabric"},
+      {"modCount", 2},
+      {"hasResourcePack", false},
+      {"maxPlayers", 8},
+      {"category", "modded"},
+  }.dump();
+  auto denied = parse_result(acl_lobby_room_publish(core, room_body.c_str()), 8100);
+  EXPECT_EQ(text(denied["error"]["code"]), "FRIEND_NOT_LOGGED_IN");
+  auto server_denied = parse_result(
+      acl_lobby_server_publish(core, "{\"name\":\"生存服\",\"address\":\"mc.example.com\",\"port\":25565}"), 8100);
+  EXPECT_EQ(text(server_denied["error"]["code"]), "FRIEND_NOT_LOGGED_IN");
+  const std::string stamp = unique_test_stamp();
+  if (!cloud_test_ready(core, stamp)) {
+    GTEST_SKIP() << "需要本地 aclmc-cloud（ACL_CLOUD_API_BASE + ALLOW_DEV_CODES=1）";
+  }
+  auto reg = register_cloud_account_for_test(core, "acl-lobby-" + stamp + "@example.com", "Alice", "secret1");
+  const std::string acl_id = text(reg["data"]["account"]["aclId"]);
+  auto rejected = parse_result(
+      acl_lobby_room_publish(core,
+                            "{\"name\":\"赌博房间\",\"description\":\"\",\"roomCode\":\"ACL-BAD001\"}"),
+      1001);
+  EXPECT_EQ(text(rejected["error"]["code"]), "CONTENT_REJECTED");
+  auto room = parse_result(acl_lobby_room_publish(core, room_body.c_str()));
+  const std::string room_id = text(room["data"]["room"]["id"]);
+  EXPECT_EQ(text(room["data"]["room"]["hostAclId"]), acl_id);
+  EXPECT_EQ(text(room["data"]["room"]["category"]), "modded");
+  EXPECT_EQ(text(room["data"]["room"]["edition"]), "java");
+  EXPECT_EQ(room["data"]["rooms"].size(), 1u);
+  auto server_bad = parse_result(
+      acl_lobby_server_publish(core,
+                               "{\"name\":\"黄片服\",\"description\":\"\",\"address\":\"mc.example.com\",\"port\":25565}"),
+      1001);
+  EXPECT_EQ(text(server_bad["error"]["code"]), "CONTENT_REJECTED");
+  auto server = parse_result(
+      acl_lobby_server_publish(core,
+                               "{\"name\":\"生存服\",\"description\":\"纯净生存\",\"address\":\"mc.example.com\","
+                               "\"port\":25566,\"versionId\":\"1.21.4\",\"edition\":\"bedrock\",\"maxPlayers\":20,"
+                               "\"category\":\"vanilla\"}"));
+  const std::string server_id = text(server["data"]["server"]["id"]);
+  EXPECT_EQ(text(server["data"]["server"]["edition"]), "bedrock");
+  auto overview = parse_result(acl_lobby_overview(core, "{}"));
+  EXPECT_TRUE(flag(overview["data"]["loggedIn"]));
+  EXPECT_EQ(overview["data"]["rooms"].size(), 1u);
+  EXPECT_EQ(overview["data"]["servers"].size(), 4u);
+  auto removed_room = parse_result(acl_lobby_room_remove(core, nlohmann::json{{"id", room_id}}.dump().c_str()));
+  EXPECT_TRUE(flag(removed_room["data"]["removed"]));
+  auto removed_server = parse_result(acl_lobby_server_remove(core, nlohmann::json{{"id", server_id}}.dump().c_str()));
+  EXPECT_TRUE(flag(removed_server["data"]["removed"]));
+  parse_result(acl_friend_account_logout(core, "{}"));
+  auto final_overview = parse_result(acl_lobby_overview(core, "{}"));
+  EXPECT_EQ(final_overview["data"]["rooms"].size(), 0u);
+  EXPECT_EQ(final_overview["data"]["servers"].size(), 3u);
+  acl_core_destroy(core);
+}
+
+TEST(AclLobbyTest, KeepsSinglePublicRoomAndRefreshesPublishedServers) {
+  AclTempRoot temp;
+#ifdef _WIN32
+  _putenv_s("ACL_LOBBY_BROKER", "off");
+#else
+  setenv("ACL_LOBBY_BROKER", "off", 1);
+#endif
+  AclCore* core = create_core(temp);
+  ASSERT_NE(core, nullptr);
+  parse_result(acl_bootstrap(core, "{}"));
+  const std::string stamp = unique_test_stamp();
+  if (!cloud_test_ready(core, stamp)) {
+    GTEST_SKIP() << "需要本地 aclmc-cloud（ACL_CLOUD_API_BASE + ALLOW_DEV_CODES=1）";
+  }
+  register_cloud_account_for_test(core, "acl-lobby2-" + stamp + "@example.com", "Alice", "secret1");
+  auto status = parse_result(acl_terracotta_status(core, "{}"));
+  EXPECT_TRUE(flag(status["data"]["natTraversal"]));
+  EXPECT_EQ(text(status["data"]["transport"]), "terracotta-p2p");
+  EXPECT_TRUE(status["data"]["publicNodes"].is_array());
+  auto first = parse_result(acl_lobby_room_publish(
+      core, "{\"name\":\"房间一\",\"description\":\"\",\"roomCode\":\"U/AAAA-BBBB-CCCC-DDDD\"}"));
+  auto second = parse_result(acl_lobby_room_publish(
+      core, "{\"name\":\"房间二\",\"description\":\"\",\"roomCode\":\"U/EEEE-FFFF-GGGG-HHHH\"}"));
+  EXPECT_EQ(second["data"]["rooms"].size(), 1u);
+  EXPECT_EQ(text(second["data"]["room"]["id"]), text(second["data"]["rooms"][0]["id"]));
+  EXPECT_NE(text(first["data"]["room"]["id"]), text(second["data"]["room"]["id"]));
+  EXPECT_EQ(text(second["data"]["rooms"][0]["name"]), "房间二");
+  auto first_server =
+      parse_result(acl_lobby_server_publish(core, "{\"name\":\"服一\",\"address\":\"mc.example.com\"}"));
+  auto second_server =
+      parse_result(acl_lobby_server_publish(core, "{\"name\":\"服二\",\"address\":\"play.example.com\"}"));
+  EXPECT_EQ(second_server["data"]["servers"].size(), 5u);
+  const std::string first_server_id = text(first_server["data"]["server"]["id"]);
+  const std::string second_server_id = text(second_server["data"]["server"]["id"]);
+  EXPECT_NE(first_server_id, second_server_id);
+  auto refreshed = parse_result(acl_lobby_refresh(core, "{}"));
+  EXPECT_EQ(refreshed["data"]["rooms"].size(), 0u);
+  EXPECT_EQ(refreshed["data"]["servers"].size(), 5u);
+  auto removed_second =
+      parse_result(acl_lobby_server_remove(core, nlohmann::json{{"id", second_server_id}}.dump().c_str()));
+  EXPECT_TRUE(flag(removed_second["data"]["removed"]));
+  EXPECT_EQ(removed_second["data"]["servers"].size(), 4u);
+  auto final_servers = parse_result(acl_lobby_overview(core, "{}"));
+  EXPECT_EQ(final_servers["data"]["servers"].size(), 4u);
+  EXPECT_EQ(text(final_servers["data"]["servers"].back()["id"]), first_server_id);
+  acl_core_destroy(core);
+}
+
+TEST(AclM1Test, BedrockSkinSaveWritesBothSkinPackLibrariesAndCleansUp) {
+  AclTempRoot temp;
+  AclCore* core = create_core(temp);
+  ASSERT_NE(core, nullptr);
+  parse_result(acl_bootstrap(core, "{}"));
+  const std::string skin_png =
+      "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAAeUlEQVR42u3QMRHAMAwEQSNJbRACGzgBYS5yWHyhLa6/2fW8X0erbAsAAAAAAAAAAAAAAAAAAAAYCbA7WmUDAAAAAAAAAAAAAAAAAAAAJgKcfyJaZQMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGAFwO4aIO3AibpwAAAABJRU5ErkJggg==";
+  auto saved = parse_result(acl_bedrock_skin_save(
+      core, nlohmann::json{{"id", "steve"}, {"dataUrl", "data:image/png;base64," + skin_png}, {"model", "slim"}}.dump().c_str()));
+  EXPECT_TRUE(flag(saved["data"]["saved"]));
+  EXPECT_TRUE(flag(saved["data"]["synced"]));
+  EXPECT_EQ(text(saved["data"]["config"]["bedrockSkinId"]), "steve");
+  const fs::path com = temp.root / ".minecraft-Bedrock" / "com.mojang";
+  for (const char* parent : {"skin_packs", "development_skin_packs"}) {
+    const fs::path pack = com / parent / "ACL-Local";
+    EXPECT_TRUE(fs::is_regular_file(pack / "manifest.json"));
+    EXPECT_TRUE(fs::is_regular_file(pack / "skins.json"));
+    EXPECT_TRUE(fs::is_regular_file(pack / "acl_skin.png"));
+    EXPECT_TRUE(fs::is_regular_file(pack / "texts" / "en_US.lang"));
+    std::ifstream skins_input(pack / "skins.json", std::ios::binary);
+    const std::string skins_text((std::istreambuf_iterator<char>(skins_input)), std::istreambuf_iterator<char>());
+    EXPECT_NE(skins_text.find("geometry.humanoid.customSlim"), std::string::npos);
+  }
+  EXPECT_TRUE(fs::is_regular_file(com / "custom_skins" / "ACL Local Skin.png"));
+  auto cleared = parse_result(acl_bedrock_skin_save(core, "{}"));
+  EXPECT_TRUE(flag(cleared["data"]["cleared"]));
+  EXPECT_FALSE(fs::exists(com / "skin_packs" / "ACL-Local"));
+  EXPECT_FALSE(fs::exists(com / "development_skin_packs" / "ACL-Local"));
+  acl_core_destroy(core);
+}

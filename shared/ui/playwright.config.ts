@@ -1,7 +1,5 @@
 import { defineConfig } from '@playwright/test'
 
-const chromiumExecutable = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE
-
 export default defineConfig({
   testDir: './tests',
   timeout: 30000,
@@ -12,7 +10,7 @@ export default defineConfig({
     viewport: { width: 1000, height: 620 },
     screenshot: 'only-on-failure',
     launchOptions: {
-      ...(chromiumExecutable ? { executablePath: chromiumExecutable } : {}),
+      executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE ?? '/opt/browser/chrome',
       args: ['--no-sandbox'],
     },
   },

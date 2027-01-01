@@ -9,7 +9,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 if(DEFINED ENV{ACL_DEPS_ROOT} AND NOT "$ENV{ACL_DEPS_ROOT}" STREQUAL "")
   set(ACL_DEPS_ROOT "$ENV{ACL_DEPS_ROOT}" CACHE PATH "ACL dependency root")
 elseif(WIN32)
-  set(ACL_DEPS_ROOT "$ENV{USERPROFILE}/opt/acl-yilai" CACHE PATH "ACL dependency root")
+  set(ACL_DEPS_ROOT "D:/works/yilai" CACHE PATH "ACL dependency root")
 elseif(APPLE)
   set(ACL_DEPS_ROOT "$ENV{HOME}/opt/acl-yilai" CACHE PATH "ACL dependency root")
 else()
@@ -63,7 +63,7 @@ target_include_directories(acl_core SYSTEM PRIVATE "${NLOHMANN_JSON_INCLUDE_DIR}
 target_compile_features(acl_core PUBLIC cxx_std_20)
 
 if(WIN32)
-  target_link_libraries(acl_core PUBLIC ws2_32)
+  target_link_libraries(acl_core PUBLIC ws2_32 shell32 advapi32)
 endif()
 
 target_compile_definitions(acl_core PRIVATE ACL_CORE_VERSION="${PROJECT_VERSION}")

@@ -106,9 +106,9 @@ PlatformPlan build_macos_plan(const HostEnvironment& environment) {
   plan.mode = "metal-wine";
   plan.installSubdir = "macos-" + plan.arch + "/levilauncher-1.2.0-beta.7";
   plan.wrapperFileName = "acl-bedrock-launch.command";
-  
-  
-  
+  // --wait-exit keeps the launcher process (the one ACL tracks) alive for
+  // the whole session. Without it LeviLauncher returns as soon as the game
+  // window appears and ACL would report an unexpected exit moments later.
   plan.launchArgs = {"launch", "--wait-exit", "--json"};
   plan.dataDirName = "data";
   plan.notice = "";

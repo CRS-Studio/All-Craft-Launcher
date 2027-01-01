@@ -21,6 +21,14 @@ const progress = computed(() => {
   return client.javaInstallProgress.value[props.versionId]
 })
 const progressPercent = computed(() => Math.min(100, Math.max(0, Math.round(progress.value?.percent ?? 0))))
+const showTransfer = computed(() => {
+  const value = progress.value
+  return Boolean(value && (value.phase === 'downloading' || value.phase === 'loader') && value.totalBytes > 0)
+})
+const showSpeed = computed(() => {
+  const value = progress.value
+  return Boolean(showTransfer.value && value && value.speedBytesPerSecond > 0)
+})
 </script>
 
 <template>
@@ -31,12 +39,12 @@ const progressPercent = computed(() => Math.min(100, Math.max(0, Math.round(prog
     </div>
     <div class="installer-progress__track"><span :style="{ transform: `scaleX(${progressPercent / 100})` }" /></div>
     <div class="installer-progress__meta">
-      <span v-if="progress?.phase === 'downloading' && progress.totalBytes">
+      <span v-if="showTransfer && progress">
         {{ `${client.formatDownloadBytes(progress.downloadedBytes)} / ${client.formatDownloadBytes(progress.totalBytes)}` }}
       </span>
       <span v-else-if="progress?.phase === 'checking'">正在检查本地文件</span>
       <span v-else />
-      <span>{{ progress?.phase === 'downloading' ? client.formatDownloadSpeed(progress.speedBytesPerSecond) : '' }}</span>
+      <span>{{ showSpeed && progress ? client.formatDownloadSpeed(progress.speedBytesPerSecond) : '' }}</span>
     </div>
   </div>
 </template>

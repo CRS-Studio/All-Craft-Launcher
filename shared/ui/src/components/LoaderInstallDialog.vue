@@ -275,6 +275,7 @@ async function confirmInstall(): Promise<void> {
 <template>
   <AclDialog :open="open" :title="title" :subtitle="subtitle" width="760px" @close="closeDialog">
     <div class="installer-dialog">
+      <LoaderInstallProgress v-if="installing" :version-id="selectedGameVersion" />
       <div class="installer-columns">
         <section class="installer-section installer-section--versions" aria-label="选择游戏版本">
           <div class="installer-section__head">
@@ -394,8 +395,6 @@ async function confirmInstall(): Promise<void> {
         </section>
       </div>
 
-      <LoaderInstallProgress v-if="installing" :version-id="selectedGameVersion" />
-
       <p v-if="displayError" class="installer-error" role="alert">
         <AclIcon name="info_16_regular" :size="14" />
         <span>{{ displayError }}</span>
@@ -417,6 +416,13 @@ async function confirmInstall(): Promise<void> {
 .installer-dialog {
   display: grid;
   gap: 12px;
+}
+
+.installer-dialog > .installer-progress {
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  box-shadow: 0 8px 18px -16px color-mix(in srgb, var(--text) 42%, transparent);
 }
 
 .installer-columns {

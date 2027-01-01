@@ -11,17 +11,7 @@ body,
   height: 100%;
   margin: 0;
   overflow: hidden;
-  background: #ffffff;
-}
-
-#app {
-  transition: opacity 150ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-html.acl-language-fading #app {
-  opacity: 0.72;
-  transition-duration: 90ms;
-  will-change: opacity;
+  background: transparent;
 }
 
 body {
@@ -375,7 +365,7 @@ html[lang="en"] .app-shell[data-compact="on"] .bottom-nav {
   --nav-step: 74px;
 }
 
-
+/* v41: 启动器失去前台焦点或最小化时暂停装饰动画与实时模糊，把 CPU/GPU 留给游戏 */
 html.acl-background-paused .app-shell *,
 html.acl-background-paused .app-shell *::before,
 html.acl-background-paused .app-shell *::after {
@@ -389,7 +379,7 @@ html.acl-background-paused .app-shell *::after {
   -webkit-backdrop-filter: none !important;
 }
 
-
+/* English copy needs a little more room; keep these rules global so Vue scoped CSS never emits a bare html[lang] selector. */
 html[lang="en"] .settings-page .settings-body {
   gap: 16px;
   margin-top: 16px;
@@ -459,4 +449,9 @@ html[lang="en"] .settings-page .tool-button {
   min-width: 74px;
   padding: 0 14px;
   font-size: 12.5px;
+}
+
+.page-layer > * {
+  box-sizing: border-box;
+  padding-bottom: 86px !important;
 }

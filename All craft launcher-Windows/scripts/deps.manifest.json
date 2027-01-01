@@ -1,5 +1,5 @@
 {
-  "depsRoot": "%USERPROFILE%\\opt\\acl-yilai",
+  "depsRoot": "D:\\works\\yilai",
   "libraries": [
     {
       "id": "nlohmann-json",

@@ -12,5 +12,5 @@ if [ -n "${ACL_WINE_BIN:-}" ]; then
   export WINEPREFIX="${WINEPREFIX:-$ACL_DEPS_ROOT/wineprefix}"
   export WINEDEBUG="${WINEDEBUG:--all}"
   "$ACL_WINE_BIN" "$ROOT/shared/core/build/windows/acl_core_tests.exe" --gtest_brief=1
-  "$ACL_WINE_BIN" "$ROOT/shared/core/build/windows/acl_core_smoke.exe" 'C:\acl-root'
+  "$ACL_WINE_BIN" "$ROOT/shared/core/build/windows/acl_core_smoke.exe" 'C:\works\acl-root'
 fi

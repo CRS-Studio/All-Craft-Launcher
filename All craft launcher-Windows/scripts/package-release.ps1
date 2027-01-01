@@ -1,6 +1,6 @@
 param(
   [string]$Configuration = "Release",
-  [string]$DepsRoot = "$HOME\opt\acl-yilai"
+  [string]$DepsRoot = "D:\works\yilai"
 )
 
 $ErrorActionPreference = "Stop"

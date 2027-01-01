@@ -83,6 +83,7 @@ AclResult acl_version_remove(AclCore* core, const char* request_json);
 AclResult acl_version_meta_update(AclCore* core, const char* request_json);
 AclResult acl_version_export_script(AclCore* core, const char* request_json);
 AclResult acl_version_export_modpack(AclCore* core, const char* request_json);
+AclResult acl_version_import_game(AclCore* core, const char* request_json);
 
 AclResult acl_version_hash(AclCore* core, const char* request_json);
 
@@ -112,12 +113,14 @@ AclResult acl_bedrock_launch(AclCore* core, const char* request_json);
 AclResult acl_bedrock_addon_list(AclCore* core, const char* request_json);
 AclResult acl_bedrock_addon_import(AclCore* core, const char* request_json);
 AclResult acl_bedrock_cape_select(AclCore* core, const char* request_json);
+AclResult acl_bedrock_skin_save(AclCore* core, const char* request_json);
 AclResult acl_bedrock_addon_remove(AclCore* core, const char* request_json);
 AclResult acl_bedrock_resource_search(AclCore* core, const char* request_json);
 AclResult acl_bedrock_resource_install(AclCore* core, const char* request_json);
 AclResult acl_bedrock_resource_detail(AclCore* core, const char* request_json);
 
 AclResult acl_launch_window_status(AclCore* core, const char* request_json);
+AclResult acl_network_local_address(AclCore* core, const char* request_json);
 AclResult acl_launch_cancel(AclCore* core, const char* request_json);
 
 AclResult acl_multiplayer_overview(AclCore* core, const char* request_json);
@@ -130,6 +133,7 @@ AclResult acl_multiplayer_friend_save(AclCore* core, const char* request_json);
 
 AclResult acl_multiplayer_friend_remove(AclCore* core, const char* request_json);
 
+AclResult acl_multiplayer_lan_alive(AclCore* core, const char* request_json);
 AclResult acl_multiplayer_scan_lan(AclCore* core, const char* request_json);
 
 AclResult acl_multiplayer_probe_stun(AclCore* core, const char* request_json);
@@ -140,6 +144,10 @@ AclResult acl_lobby_refresh(AclCore* core, const char* request_json);
 AclResult acl_lobby_room_publish(AclCore* core, const char* request_json);
 
 AclResult acl_lobby_room_remove(AclCore* core, const char* request_json);
+
+AclResult acl_lobby_room_policy_set(AclCore* core, const char* request_json);
+
+AclResult acl_lobby_room_policy_get(AclCore* core, const char* request_json);
 
 AclResult acl_lobby_server_publish(AclCore* core, const char* request_json);
 
@@ -157,6 +165,11 @@ AclResult acl_terracotta_reset(AclCore* core, const char* request_json);
 
 AclResult acl_terracotta_stop(AclCore* core, const char* request_json);
 
+AclResult acl_terracotta_cancel(AclCore* core, const char* request_json);
+AclResult acl_bedrock_tunnel_start(AclCore* core, const char* request_json);
+AclResult acl_bedrock_tunnel_stop(AclCore* core, const char* request_json);
+AclResult acl_bedrock_tunnel_status(AclCore* core, const char* request_json);
+
 AclResult acl_friend_account_send_code(AclCore* core, const char* request_json);
 AclResult acl_friend_account_register(AclCore* core, const char* request_json);
 AclResult acl_friend_account_verify_email(AclCore* core, const char* request_json);
@@ -172,6 +185,8 @@ AclResult acl_friend_account_unlink_microsoft(AclCore* core, const char* request
 AclResult acl_friend_account_2fa_code(AclCore* core, const char* request_json);
 AclResult acl_friend_account_2fa_enable(AclCore* core, const char* request_json);
 AclResult acl_friend_account_2fa_disable(AclCore* core, const char* request_json);
+AclResult acl_friend_account_delete_code(AclCore* core, const char* request_json);
+AclResult acl_friend_account_delete(AclCore* core, const char* request_json);
 AclResult acl_friend_account_sessions(AclCore* core, const char* request_json);
 AclResult acl_friend_account_session_revoke(AclCore* core, const char* request_json);
 AclResult acl_friend_account_password_change(AclCore* core, const char* request_json);

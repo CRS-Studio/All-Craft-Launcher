@@ -8,18 +8,19 @@ import { feedbackUrl, officialSiteUrl } from '../branding'
 import { useAclClient } from '../composables/useAclClient'
 import { updateChannelLabel } from '../updates'
 import { launcherLanguage, setLauncherLanguage, type LauncherLanguage } from '../i18n'
+import { pendingSettingsIntent } from '../utils/settingsIntent'
 
 type SettingsCategory = 'launch' | 'download' | 'java' | 'bedrock' | 'language' | 'update' | 'data' | 'tools' | 'about'
 type WindowMode = 'default' | 'custom' | 'fullscreen'
 type GameLanguage = 'zh_cn' | 'zh_tw' | 'en_us'
 type ProcessPriority = 'low' | 'below_normal' | 'normal' | 'above_normal' | 'high'
-type StorageField = 'javaDir' | 'bedrockDir' | 'runtimeDir'
+type StorageField = 'javaDir' | 'bedrockDir' | 'bedrockDataDir' | 'runtimeDir'
 
 const client = useAclClient()
 const activeCategory = ref<SettingsCategory>('launch')
 const settingsPanel = ref<HTMLElement | null>(null)
 const javaPathInput = ref('')
-const storageDraft = reactive<Record<StorageField, string>>({ javaDir: '', bedrockDir: '', runtimeDir: '' })
+const storageDraft = reactive<Record<StorageField, string>>({ javaDir: '', bedrockDir: '', bedrockDataDir: '', runtimeDir: '' })
 const autoDownloadJavaInput = ref(true)
 const memoryInput = ref(2048)
 const memoryAutoInput = ref(true)
@@ -39,6 +40,9 @@ const confirmCloseMinimize = ref(false)
 const windowModeInput = ref<WindowMode>('default')
 const windowWidthInput = ref(854)
 const windowHeightInput = ref(480)
+const bedrockWindowModeInput = ref<WindowMode>('default')
+const bedrockWindowWidthInput = ref(1280)
+const bedrockWindowHeightInput = ref(720)
 const verifyBeforeLaunchInput = ref(false)
 const autoSelectAfterInstallInput = ref(true)
 const downloadConcurrencyInput = ref(64)
@@ -92,11 +96,15 @@ const priorityOptions = [
 const directoryLabels: Record<string, string> = {
   acl: '启动器目录',
   aclCache: '下载缓存',
-  javaMods: '模组目录',
-  javaResourcePacks: '资源包目录',
-  javaShaderPacks: '光影包目录',
-  javaSaves: '存档目录',
-  javaLogs: '游戏日志',
+  javaMods: 'Java 模组目录',
+  javaResourcePacks: 'Java 资源包目录',
+  javaShaderPacks: 'Java 光影包目录',
+  javaSaves: 'Java 存档目录',
+  javaLogs: 'Java 游戏日志',
+  bedrockWorlds: '基岩版存档目录',
+  bedrockBehaviorPacks: '基岩版行为包目录',
+  bedrockResourcePacks: '基岩版资源包目录',
+  bedrockSkinPacks: '基岩版皮肤包目录',
   runtimeHome: '兼容层目录',
 }
 const visibleDirectories = [
@@ -106,11 +114,22 @@ const visibleDirectories = [
   'javaResourcePacks',
   'javaShaderPacks',
   'javaLogs',
+  'bedrockWorlds',
+  'bedrockBehaviorPacks',
+  'bedrockResourcePacks',
+  'bedrockSkinPacks',
   'aclCache',
 ]
-const storageRows: Array<{ key: StorageField; label: string; dirId: string; pickerTitle: string }> = [
+const storageRows: Array<{ key: StorageField; label: string; dirId: string; pickerTitle: string; hint?: string }> = [
   { key: 'javaDir', label: 'Java 版目录', dirId: 'javaHome', pickerTitle: '选择 Java 版目录' },
   { key: 'bedrockDir', label: '基岩版目录', dirId: 'bedrockHome', pickerTitle: '选择基岩版目录' },
+  {
+    key: 'bedrockDataDir',
+    label: '基岩版数据目录',
+    dirId: 'bedrockData',
+    pickerTitle: '选择基岩版数据目录',
+    hint: '基岩版的存档、模组、资源包与皮肤包都会使用这个目录',
+  },
   { key: 'runtimeDir', label: '兼容层目录', dirId: 'runtimeHome', pickerTitle: '选择兼容层目录' },
 ]
 const runtimeLayerSupported = computed(() => client.bootstrapInfo.value?.platform !== 'windows')
@@ -124,6 +143,7 @@ const defaultSettings = {
   javaPath: '',
   javaDir: '',
   bedrockDir: '',
+  bedrockDataDir: '',
   runtimeDir: '',
   jvmArgs: '',
   gameArgs: '',
@@ -141,6 +161,9 @@ const defaultSettings = {
   windowMode: 'default' as WindowMode,
   windowWidth: 854,
   windowHeight: 480,
+  bedrockWindowMode: 'default' as WindowMode,
+  bedrockWindowWidth: 1280,
+  bedrockWindowHeight: 720,
   verifyBeforeLaunch: false,
   showAprilFools: true,
   showLegacyVersions: true,
@@ -160,21 +183,6 @@ async function openFeedback(): Promise<void> {
   }
   feedbackBusy.value = true
   try {
-    
-    
-    const result = await client.checkAppUpdate('stable', { openDialog: true, reason: 'feedback' })
-    if (result.status === 'update-available') {
-      return
-    }
-    if (result.status !== 'up-to-date') {
-      client.showAppToast(result.message || '无法确认是否为最新版本，请稍后重试')
-      return
-    }
-    const currentVersion = client.bootstrapInfo.value?.version ?? ''
-    if (currentVersion.includes('-')) {
-      client.showAppToast('当前为测试版，请切换到正式版并更新到最新版本后再反馈')
-      return
-    }
     const opened = await client.openExternalUrl(feedbackUrl)
     if (!opened) {
       client.showAppToast('无法打开反馈页面，请检查默认浏览器设置')
@@ -243,6 +251,7 @@ const aboutLicenses = [
   { name: 'Vite', owner: 'Copyright © VoidZero Inc. and contributors', license: 'Licensed under the MIT License.', site: 'https://github.com/vitejs/vite', doc: 'https://github.com/vitejs/vite/blob/main/LICENSE' },
   { name: 'Java Launch Wrapper', owner: 'Copyright © 2022 00ll00', license: 'Licensed under the MIT License.', site: '', doc: 'https://opensource.org/license/mit' },
   { name: 'LWJGL Unsafe Agent', owner: 'Copyright © 2027 Glavo', license: 'Licensed under the Apache License, Version 2.0.', site: 'https://github.com/HMCL-dev/lwjgl-unsafe-agent', doc: 'https://www.apache.org/licenses/LICENSE-2.0' },
+  { name: 'Terracotta', owner: 'Copyright © burningtnt and contributors', license: 'Licensed under AGPL-3.0-or-later.', site: 'https://github.com/burningtnt/Terracotta', doc: 'https://opensource.org/license/agpl-3.0' },
   { name: 'EasyTier', owner: 'Copyright © EasyTier contributors', license: 'Licensed under LGPL-3.0.', site: 'https://github.com/EasyTier/EasyTier', doc: 'https://github.com/EasyTier/EasyTier/blob/main/LICENSE' },
   { name: 'WebView2', owner: 'Copyright © Microsoft Corporation', license: 'Microsoft WebView2 License Terms', site: 'https://developer.microsoft.com/microsoft-edge/webview2/', doc: 'https://learn.microsoft.com/en-us/microsoft-edge/webview2/' },
   { name: 'Cape Provider', owner: 'Copyright © CaelTheColher and contributors', license: 'Licensed under LGPL-2.1-or-later.', site: 'https://modrinth.com/mod/cape-provider', doc: 'https://opensource.org/license/lgpl-2-1' },
@@ -265,6 +274,7 @@ function joinRoot(segment: string): string {
 const storageDefaults = computed<Record<StorageField, string>>(() => ({
   javaDir: joinRoot('.minecraft-Java'),
   bedrockDir: joinRoot('.minecraft-Bedrock'),
+  bedrockDataDir: client.bootstrapInfo.value?.bedrockDataDefault || joinRoot('.minecraft-Bedrock/com.mojang'),
   runtimeDir: joinRoot('ACL/runtimes'),
 }))
 const memoryRecommendedMb = computed(() => {
@@ -363,12 +373,17 @@ const dirty = computed(() => {
     windowModeInput.value !== current.windowMode ||
     Number(windowWidthInput.value) !== current.windowWidth ||
     Number(windowHeightInput.value) !== current.windowHeight
+  const bedrockWindowChanged =
+    bedrockWindowModeInput.value !== current.bedrockWindowMode ||
+    Number(bedrockWindowWidthInput.value) !== current.bedrockWindowWidth ||
+    Number(bedrockWindowHeightInput.value) !== current.bedrockWindowHeight
   return (
     memoryChanged ||
     languageInput.value !== launcherLanguage.value ||
     javaPathInput.value.trim() !== current.javaPath ||
     storageDraft.javaDir.trim() !== (current.javaDir || storageDefaults.value.javaDir) ||
     storageDraft.bedrockDir.trim() !== (current.bedrockDir || storageDefaults.value.bedrockDir) ||
+    storageDraft.bedrockDataDir.trim() !== (current.bedrockDataDir || storageDefaults.value.bedrockDataDir) ||
     storageDraft.runtimeDir.trim() !== (current.runtimeDir || storageDefaults.value.runtimeDir) ||
     autoDownloadJavaInput.value !== current.autoDownloadJava ||
     jvmArgsInput.value.trim() !== current.jvmArgs ||
@@ -383,6 +398,7 @@ const dirty = computed(() => {
     minimizeOnLaunchInput.value !== current.minimizeOnLaunch ||
     minimizeOnCloseInput.value !== current.minimizeOnClose ||
     windowChanged ||
+    bedrockWindowChanged ||
     verifyBeforeLaunchInput.value !== current.verifyBeforeLaunch ||
     autoSelectAfterInstallInput.value !== current.autoSelectAfterInstall ||
     downloadConcurrencyInput.value !== current.downloadConcurrency ||
@@ -477,6 +493,7 @@ function syncFromConfig(): void {
   javaPathInput.value = value.javaPath
   storageDraft.javaDir = value.javaDir || storageDefaults.value.javaDir
   storageDraft.bedrockDir = value.bedrockDir || storageDefaults.value.bedrockDir
+  storageDraft.bedrockDataDir = value.bedrockDataDir || storageDefaults.value.bedrockDataDir
   storageDraft.runtimeDir = value.runtimeDir || storageDefaults.value.runtimeDir
   autoDownloadJavaInput.value = value.autoDownloadJava
   memoryInput.value = value.memoryMb
@@ -495,6 +512,9 @@ function syncFromConfig(): void {
   windowModeInput.value = value.windowMode
   windowWidthInput.value = value.windowWidth
   windowHeightInput.value = value.windowHeight
+  bedrockWindowModeInput.value = value.bedrockWindowMode
+  bedrockWindowWidthInput.value = value.bedrockWindowWidth
+  bedrockWindowHeightInput.value = value.bedrockWindowHeight
   verifyBeforeLaunchInput.value = value.verifyBeforeLaunch
   autoSelectAfterInstallInput.value = value.autoSelectAfterInstall
   downloadConcurrencyInput.value = value.downloadConcurrency
@@ -579,12 +599,26 @@ watch(
 
 function handleSettingsOpen(event: Event): void {
   const category = (event as CustomEvent<{ category?: string }>).detail?.category
+  const intentCategory = pendingSettingsIntent.value?.category
+  const target = category || intentCategory
   const allowed: SettingsCategory[] = ['launch', 'download', 'java', 'bedrock', 'language', 'update', 'data', 'tools', 'about']
-  if (category && allowed.includes(category as SettingsCategory)) {
-    activeCategory.value = category as SettingsCategory
+  if (target && allowed.includes(target as SettingsCategory)) {
+    activeCategory.value = target as SettingsCategory
     revealSettingsPanel()
   }
 }
+
+watch(
+  pendingSettingsIntent,
+  (intent) => {
+    const allowed: SettingsCategory[] = ['launch', 'download', 'java', 'bedrock', 'language', 'update', 'data', 'tools', 'about']
+    if (intent && allowed.includes(intent.category)) {
+      activeCategory.value = intent.category
+      revealSettingsPanel()
+    }
+  },
+  { immediate: true },
+)
 
 onMounted(() => {
   syncFromConfig()
@@ -679,6 +713,16 @@ function validate(): string {
       return '窗口高度必须是 240 到 4320 之间的整数'
     }
   }
+  const bedrockWidth = Number(bedrockWindowWidthInput.value)
+  const bedrockHeight = Number(bedrockWindowHeightInput.value)
+  if (bedrockWindowModeInput.value === 'custom') {
+    if (!Number.isInteger(bedrockWidth) || bedrockWidth < 320 || bedrockWidth > 7680) {
+      return '窗口宽度必须是 320 到 7680 之间的整数'
+    }
+    if (!Number.isInteger(bedrockHeight) || bedrockHeight < 240 || bedrockHeight > 4320) {
+      return '窗口高度必须是 240 到 4320 之间的整数'
+    }
+  }
   if (!Number.isInteger(downloadConcurrencyInput.value) || downloadConcurrencyInput.value < 1 || downloadConcurrencyInput.value > 128) {
     return '下载并发必须是 1 到 128 之间的整数'
   }
@@ -770,6 +814,7 @@ async function saveSettings(): Promise<boolean> {
       javaPath: javaPathInput.value.trim(),
       javaDir: storagePayload('javaDir'),
       bedrockDir: storagePayload('bedrockDir'),
+      bedrockDataDir: storagePayload('bedrockDataDir'),
       runtimeDir: runtimeLayerSupported.value ? storagePayload('runtimeDir') : client.config.value.runtimeDir,
       autoDownloadJava: autoDownloadJavaInput.value,
       jvmArgs: jvmArgsInput.value.trim(),
@@ -786,6 +831,9 @@ async function saveSettings(): Promise<boolean> {
       windowMode: windowModeInput.value,
       windowWidth: Number(windowWidthInput.value),
       windowHeight: Number(windowHeightInput.value),
+      bedrockWindowMode: bedrockWindowModeInput.value,
+      bedrockWindowWidth: Number(bedrockWindowWidthInput.value),
+      bedrockWindowHeight: Number(bedrockWindowHeightInput.value),
       verifyBeforeLaunch: verifyBeforeLaunchInput.value,
       autoSelectAfterInstall: autoSelectAfterInstallInput.value,
       downloadConcurrency: Number(downloadConcurrencyInput.value),
@@ -1287,7 +1335,7 @@ async function openManagedPath(path: string, label: string): Promise<void> {
                   </label>
                   <span class="window-size-separator">x</span>
                   <label class="window-size-field">
-                    <span>高</span>
+                    <span>高度</span>
                     <input
                       id="settings-window-height"
                       v-model.number="windowHeightInput"
@@ -1357,6 +1405,80 @@ async function openManagedPath(path: string, label: string): Promise<void> {
 
         <template v-else-if="activeCategory === 'bedrock'">
           <section class="settings-group">
+            <h2 class="settings-group__title">游戏窗口</h2>
+            <div class="setting-row">
+              <div class="setting-row__intro">
+                <h3 class="setting-row__title">窗口模式</h3>
+              </div>
+              <div class="setting-row__control">
+                <div class="segmented" role="group" aria-label="基岩版游戏窗口模式">
+                  <button
+                    id="settings-bedrock-window-default"
+                    class="choice-segment__option"
+                    :class="{ 'is-active': bedrockWindowModeInput === 'default' }"
+                    type="button"
+                    :aria-pressed="bedrockWindowModeInput === 'default'"
+                    @click="bedrockWindowModeInput = 'default'"
+                  >
+                    默认
+                  </button>
+                  <button
+                    id="settings-bedrock-window-custom"
+                    class="choice-segment__option"
+                    :class="{ 'is-active': bedrockWindowModeInput === 'custom' }"
+                    type="button"
+                    :aria-pressed="bedrockWindowModeInput === 'custom'"
+                    @click="bedrockWindowModeInput = 'custom'"
+                  >
+                    自定义
+                  </button>
+                  <button
+                    id="settings-bedrock-window-fullscreen"
+                    class="choice-segment__option"
+                    :class="{ 'is-active': bedrockWindowModeInput === 'fullscreen' }"
+                    type="button"
+                    :aria-pressed="bedrockWindowModeInput === 'fullscreen'"
+                    @click="bedrockWindowModeInput = 'fullscreen'"
+                  >
+                    全屏
+                  </button>
+                </div>
+                <div v-if="bedrockWindowModeInput === 'custom'" class="window-size-row">
+                  <label class="window-size-field">
+                    <span>宽</span>
+                    <input
+                      id="settings-bedrock-window-width"
+                      v-model.number="bedrockWindowWidthInput"
+                      class="field__input field__input--number"
+                      type="number"
+                      min="320"
+                      max="7680"
+                      step="10"
+                    />
+                  </label>
+                  <span class="window-size-separator">x</span>
+                  <label class="window-size-field">
+                    <span>高度</span>
+                    <input
+                      id="settings-bedrock-window-height"
+                      v-model.number="bedrockWindowHeightInput"
+                      class="field__input field__input--number"
+                      type="number"
+                      min="240"
+                      max="4320"
+                      step="10"
+                    />
+                  </label>
+                  <div class="preset-row" role="group" aria-label="基岩版窗口尺寸预设">
+                    <button class="preset-chip" type="button" @click="bedrockWindowWidthInput = 1280; bedrockWindowHeightInput = 720">720p</button>
+                    <button class="preset-chip" type="button" @click="bedrockWindowWidthInput = 1920; bedrockWindowHeightInput = 1080">1080p</button>
+                    <button class="preset-chip" type="button" @click="bedrockWindowWidthInput = 2560; bedrockWindowHeightInput = 1440">2K</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+          <section class="settings-group">
             <h2 class="settings-group__title">运行环境</h2>
             <div class="setting-row setting-row--compact">
               <div class="setting-row__intro">
@@ -1391,6 +1513,16 @@ async function openManagedPath(path: string, label: string): Promise<void> {
           </section>
           <section v-if="bedrockDirectories.length > 0" class="settings-group">
             <h2 class="settings-group__title">存储位置</h2>
+            <div class="setting-row setting-row--compact">
+              <div class="setting-row__intro">
+                <h3 class="setting-row__title">
+                  <HoverTip text="在“数据”页可以修改基岩版数据目录，下面的存档、模组、资源包与皮肤包路径会同步更新">修改数据目录</HoverTip>
+                </h3>
+              </div>
+              <div class="setting-row__control setting-row__control--end">
+                <button class="storage-path__button" type="button" @click="activeCategory = 'data'">前往数据页</button>
+              </div>
+            </div>
             <div v-for="item in bedrockDirectories" :key="item.id" class="setting-row setting-row--compact">
               <div class="setting-row__intro">
                 <h3 class="setting-row__title">{{ item.label }}</h3>
@@ -1752,6 +1884,7 @@ async function openManagedPath(path: string, label: string): Promise<void> {
             <div v-for="row in visibleStorageRows" :key="row.key" class="setting-row">
               <div class="setting-row__intro">
                 <h3 class="setting-row__title">{{ row.label }}</h3>
+                <p v-if="row.hint" class="setting-row__hint">{{ row.hint }}</p>
               </div>
               <div class="setting-row__control">
                 <div class="path-row path-row--editable">
@@ -1820,7 +1953,7 @@ async function openManagedPath(path: string, label: string): Promise<void> {
                 </button>
                 <button class="about-button" type="button" data-about-feedback :disabled="feedbackBusy" @click="openFeedback">
                   <AclIcon name="contact_card_24_regular" :size="14" />
-                  <span>{{ feedbackBusy ? '检查更新中' : '问题反馈' }}</span>
+                  <span>{{ feedbackBusy ? '正在打开' : '问题反馈' }}</span>
                 </button>
               </div>
             </section>

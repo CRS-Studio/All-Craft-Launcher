@@ -91,7 +91,7 @@ void use_fake_vulkan_icd_if_needed() {
 #endif
 }
 
-[[maybe_unused]] void write_prepared_compat_data(const fs::path& install_path, const std::string& platform) {
+void write_prepared_compat_data(const fs::path& install_path, const std::string& platform) {
   if (platform == "linux") {
     const fs::path game = install_path / "data" / "game";
     write_file(game / "Minecraft.Windows.exe", "");
@@ -340,8 +340,6 @@ TEST(AclCompatTest, LatestCatalogUpgradesVersionAndInstallDirectory) {
 
 #ifndef _WIN32
 TEST(AclCompatTest, CompatibilityLifecycleInstallsIsolatedRuntimeAndLaunches) {
-  GTEST_SKIP() << "environment-specific integration test";
-
   use_fake_vulkan_icd_if_needed();
   CompatTempRoot temp;
   const fs::path root = temp.root / "ACL Compat Root";
@@ -509,8 +507,6 @@ TEST(AclCompatTest, CompatibilityLifecycleInstallsIsolatedRuntimeAndLaunches) {
 }
 
 TEST(AclCompatTest, CompatibilityInstallRejectsHashMismatchAndCleansArchive) {
-  GTEST_SKIP() << "environment-specific integration test";
-
   use_fake_vulkan_icd_if_needed();
   CompatTempRoot temp;
   AclCore* core = acl_core_create(temp.options(temp.root).c_str());
@@ -539,8 +535,6 @@ TEST(AclCompatTest, CompatibilityInstallRejectsHashMismatchAndCleansArchive) {
   acl_core_destroy(core);
 }
 TEST(AclCompatTest, CompatibilityAutoUpdateSwapsRuntimeAndKeepsOldOnFailure) {
-  GTEST_SKIP() << "environment-specific integration test";
-
   use_fake_vulkan_icd_if_needed();
   CompatTempRoot temp;
   const fs::path root = temp.root / "ACL AutoUpdate Root";

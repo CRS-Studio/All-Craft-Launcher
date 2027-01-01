@@ -47,7 +47,7 @@ const repairText = computed(() => {
   if (result.failedActions.length > 0) {
     return result.actions.length > 0 ? '部分修复' : '修复失败'
   }
-  if (result.actions.length === 0) return '没有可修复的问题'
+  if (result.actions.length === 0) return '没有可自动修复的项目，请手动处理'
   return '修复完成'
 })
 
@@ -97,7 +97,7 @@ async function analyze(): Promise<void> {
   diagnosis.value = null
   repair.value = null
   try {
-    const result = await client.diagnoseJava(current.version || undefined, current.exitCode)
+    const result = await client.diagnoseJava(current.version || undefined, current.exitCode, true)
     if (token !== runToken) return
     diagnosis.value = result
     phase.value = 'diagnosed'
@@ -115,7 +115,7 @@ async function repairNow(): Promise<void> {
   phase.value = 'repairing'
   error.value = ''
   try {
-    const result = await client.repairJava(current.version || undefined, current.exitCode)
+    const result = await client.repairJava(current.version || undefined, current.exitCode, true)
     if (token !== runToken) return
     repair.value = result
     diagnosis.value = result.after
@@ -149,8 +149,11 @@ async function repairNow(): Promise<void> {
       <div v-else key="diagnosis" class="crash-view">
         <div class="crash-summary">
           <strong>{{ summaryText }}</strong>
-          <span v-if="summaryTag" class="crash-summary__tag">{{ summaryTag }}</span>
+          <span v-if="summaryTag" class="crash-summary__tag" :class="{ 'is-manual': diagnosis.issues.length > 0 && diagnosis.fixableCount === 0 }">{{ summaryTag }}</span>
         </div>
+        <p v-if="diagnosis.issues.length > 0 && diagnosis.fixableCount === 0" class="crash-manual-hint">
+          这个问题无法自动修复，请点击“手动修复”处理。
+        </p>
 
         <div v-if="diagnosis.issues.length > 0" class="crash-issues">
           <article
@@ -221,6 +224,7 @@ async function repairNow(): Promise<void> {
     :mods-dir="diagnosis?.modsDir || ''"
     :can-repair="Boolean(diagnosis && diagnosis.fixableCount > 0 && phase !== 'repaired')"
     :repairing="isRepairing"
+    :version-id="diagnosis?.versionId || crash?.version || ''"
     @close="manualOpen = false"
     @repair="repairNow"
     @settings="onManualSettings"
@@ -235,6 +239,16 @@ async function repairNow(): Promise<void> {
 .crash-text,
 .crash-summary,
 .crash-status,
+.crash-manual-hint {
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--warning, #d68b1b) 12%, transparent);
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
 .crash-error {
   margin: 0;
   color: var(--text-2);

@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 import { useAclClient, type JavaDiagnosisIssue } from '../composables/useAclClient'
 import AclDialog from './AclDialog.vue'
 import AclIcon from './AclIcon.vue'
+import { requestSettingsIntent } from '../utils/settingsIntent'
 
 const props = withDefaults(defineProps<{
   open: boolean
@@ -13,6 +14,7 @@ const props = withDefaults(defineProps<{
   modsDir?: string
   canRepair?: boolean
   repairing?: boolean
+  versionId?: string
 }>(), {
   title: '手动修复',
   subtitle: '',
@@ -20,6 +22,7 @@ const props = withDefaults(defineProps<{
   modsDir: '',
   canRepair: false,
   repairing: false,
+  versionId: '',
 })
 
 const emit = defineEmits<{
@@ -51,6 +54,12 @@ async function openDirectory(path: string, label: string): Promise<void> {
 
 function openSettings(issue: JavaDiagnosisIssue): void {
   const target = settingsTarget(issue)
+  const isTools = target.category === 'tools'
+  requestSettingsIntent(target.category as 'launch' | 'java' | 'tools', {
+    autoCheck: isTools,
+    versionId: props.versionId || undefined,
+    mods: props.title.includes('模组'),
+  })
   window.dispatchEvent(new CustomEvent('acl:settings-open', { detail: { category: target.category } }))
   emit('settings', target.category)
   emit('close')

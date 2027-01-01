@@ -18,7 +18,7 @@ async function copyToClipboard(text: string): Promise<boolean> {
       return true
     }
   } catch {
-    
+    // fall through to legacy copy
   }
   if (typeof document === 'undefined') return false
   try {
@@ -139,8 +139,8 @@ export function useMicrosoftDeviceLogin() {
       return
     }
     const elapsed = Date.now() - lastPollAt
-    
-    
+    // Returning to the launcher window right after the browser says "done" should
+    // pick up the token immediately instead of waiting for the next 5s interval.
     if (elapsed < 600) {
       schedulePoll(pollSession, 600 - elapsed)
       return
@@ -196,13 +196,13 @@ export function useMicrosoftDeviceLogin() {
       try {
         await refreshAccounts()
       } catch {
-        
+        // pollMicrosoftLogin already refreshed accounts when the core returned them
       }
       if (handler) {
         await handler()
       }
       clearSkinRefreshTimer()
-      
+      // The avatar PNG is cached in the background after linking; refresh once it lands.
       skinRefreshTimer = window.setTimeout(() => {
         skinRefreshTimer = undefined
         void refreshAccounts().catch(() => undefined)
@@ -281,7 +281,7 @@ export function useMicrosoftDeviceLogin() {
       await reopen()
       attachWakeups()
       const session = ++pollSession
-      
+      // One early check catches fast approvals; afterwards respect the OAuth interval.
       schedulePoll(session, Math.min(intervalMs, 1200))
     } catch (cause) {
       error.value = cause instanceof Error ? cause.message : '无法获取微软登录代码，请稍后重试'

@@ -1,5 +1,5 @@
 param(
-  [string]$DepsRoot = "$HOME\opt\acl-yilai",
+  [string]$DepsRoot = "D:\works\yilai",
   [switch]$SkipVsCodeExtensions
 )
 
@@ -187,7 +187,7 @@ if ($codeCommand -and -not $SkipVsCodeExtensions) {
     "@echo off",
     "`"$codeSource`" --user-data-dir `"$vscodeUserData`" --extensions-dir `"$vscodeExtensions`" %*"
   ) | Set-Content -LiteralPath $codeLauncher -Encoding ASCII
-  Write-Host "[tool] VS Code extensions installed in the dependency root. Launch with $codeLauncher"
+  Write-Host "[tool] VS Code extensions on D drive. Launch with $codeLauncher"
 } else {
   Write-Host "[skip] VS Code extensions. Run this script again after installing VS Code."
 }

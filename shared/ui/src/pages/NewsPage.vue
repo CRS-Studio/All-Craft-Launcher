@@ -119,6 +119,14 @@ const filteredItems = computed(() => {
 const localTutorials = computed(() =>
   searchBuiltinTutorials(searchQuery.value, tutorialCategory.value),
 )
+const localVisibleCount = ref(48)
+const visibleLocalTutorials = computed(() => localTutorials.value.slice(0, localVisibleCount.value))
+watch([searchQuery, tutorialCategory], () => {
+  localVisibleCount.value = 48
+})
+function showMoreLocalTutorials(): void {
+  localVisibleCount.value += 48
+}
 
 const hasWikiSearch = computed(() => searchQuery.value.trim().length > 0)
 const liveResults = computed<TutorialEntry[]>(() => {
@@ -837,7 +845,7 @@ onBeforeUnmount(() => {
             </header>
             <div class="wiki-grid">
               <button
-                v-for="entry in localTutorials"
+                v-for="entry in visibleLocalTutorials"
                 :key="entry.id"
                 type="button"
                 class="wiki-card"
@@ -854,16 +862,21 @@ onBeforeUnmount(() => {
                 </ol>
               </button>
             </div>
+            <div v-if="localTutorials.length > localVisibleCount" class="wiki-more">
+              <button class="wiki-more-button" type="button" @click="showMoreLocalTutorials">
+                显示更多（还有 {{ localTutorials.length - localVisibleCount }} 条）
+              </button>
+            </div>
           </section>
 
           <section v-if="!hasWikiSearch" class="wiki-section" aria-label="推荐教程">
             <header class="wiki-section__head">
-              <h3>{{ tutorialCategory === 'all' ? '推荐教程' : `${tutorialCategoryOptions.find((item) => item.value === tutorialCategory)?.label}教程` }}</h3>
-              <span>Minecraft Wiki · MC 百科</span>
+              <h3>{{ tutorialCategory === 'all' ? '推荐教程' : tutorialCategory === 'recipe' ? '合成配方' : `${tutorialCategoryOptions.find((item) => item.value === tutorialCategory)?.label}教程` }}</h3>
+              <span>{{ tutorialCategory === 'recipe' ? `共 ${localTutorials.length} 条合成配方` : 'Minecraft Wiki · MC 百科' }}</span>
             </header>
             <div class="wiki-grid">
               <button
-                v-for="entry in localTutorials"
+                v-for="entry in visibleLocalTutorials"
                 :key="entry.id"
                 type="button"
                 class="wiki-card"
@@ -878,6 +891,11 @@ onBeforeUnmount(() => {
                 <ol v-if="entry.steps.length > 0" class="wiki-card__steps">
                   <li v-for="step in entry.steps.slice(0, 2)" :key="step">{{ step }}</li>
                 </ol>
+              </button>
+            </div>
+            <div v-if="localTutorials.length > localVisibleCount" class="wiki-more">
+              <button class="wiki-more-button" type="button" @click="showMoreLocalTutorials">
+                显示更多（还有 {{ localTutorials.length - localVisibleCount }} 条）
               </button>
             </div>
           </section>
@@ -947,6 +965,27 @@ onBeforeUnmount(() => {
             <p>{{ tutorialDetail.summary }}</p>
           </header>
           <div class="news-dialog__content wiki-dialog__content">
+            <div v-if="tutorialDetail.recipe" class="wiki-recipe">
+              <div class="wiki-recipe__head">
+                <span>{{ tutorialDetail.recipe.station }}</span>
+                <span>{{ tutorialDetail.recipe.kind === 'shaped' ? '有序合成' : tutorialDetail.recipe.kind === 'shapeless' ? '无序合成' : tutorialDetail.recipe.kind === 'cooking' ? '烧炼' : tutorialDetail.recipe.kind === 'stonecutting' ? '切石' : '锻造升级' }}</span>
+              </div>
+              <div v-if="tutorialDetail.recipe.kind === 'shaped' && tutorialDetail.recipe.grid" class="wiki-recipe__body">
+                <div class="wiki-recipe__grid">
+                  <span v-for="(cell, cellIndex) in tutorialDetail.recipe.grid" :key="cellIndex" class="wiki-recipe__cell" :class="{ 'is-empty': !cell }">{{ cell || '' }}</span>
+                </div>
+                <span class="wiki-recipe__arrow" aria-hidden="true">→</span>
+                <div class="wiki-recipe__output">
+                  <strong>{{ tutorialDetail.title.replace('的合成与制作', '') }}</strong>
+                  <span>× {{ tutorialDetail.recipe.outputCount }}</span>
+                </div>
+              </div>
+              <div class="wiki-recipe__ingredients">
+                <span v-for="(ingredient, ingredientIndex) in tutorialDetail.recipe.ingredients" :key="`${ingredient[0]}-${ingredientIndex}`">
+                  {{ ingredient[0] }} × {{ ingredient[1] }}
+                </span>
+              </div>
+            </div>
             <ol v-if="tutorialDetail.steps.length > 0" class="wiki-dialog__steps">
               <li v-for="(step, index) in tutorialDetail.steps" :key="step">
                 <span>{{ index + 1 }}</span>
@@ -2117,6 +2156,101 @@ onBeforeUnmount(() => {
   color: var(--text);
   font-size: 12.5px;
   line-height: 1.65;
+}
+
+.wiki-recipe {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 14px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-2);
+}
+
+.wiki-recipe__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--text-3);
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.wiki-recipe__body {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.wiki-recipe__grid {
+  display: grid;
+  grid-template-columns: repeat(3, 48px);
+  grid-auto-rows: 48px;
+  gap: 4px;
+}
+
+.wiki-recipe__cell {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 9.5px;
+  line-height: 1.25;
+  text-align: center;
+  overflow: hidden;
+  word-break: break-all;
+}
+
+.wiki-recipe__cell.is-empty {
+  border-style: dashed;
+  background: transparent;
+}
+
+.wiki-recipe__arrow {
+  color: var(--text-3);
+  font-size: 18px;
+}
+
+.wiki-recipe__output {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  min-width: 64px;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border));
+  border-radius: 10px;
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+.wiki-recipe__output span {
+  color: var(--accent-strong);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.wiki-recipe__ingredients {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.wiki-recipe__ingredients span {
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 11px;
 }
 
 @media (max-width: 980px) {

@@ -106,7 +106,7 @@ async function download(): Promise<void> {
 .update-mask {
   position: fixed;
   inset: 0;
-  z-index: 130;
+  z-index: 1020;
   display: flex;
   align-items: center;
   justify-content: center;

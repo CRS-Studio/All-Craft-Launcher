@@ -1,9 +1,9 @@
 shared/core/build/
-shared/ui/node_modules
+shared/ui/node_modules/
 shared/ui/dist/
 shared/ui/test-results/
 shared/ui/playwright-report/
-shared/shell/node_modules
+shared/shell/node_modules/
 shared/shell/src-tauri/target/
 shared/shell/src-tauri/gen/
 *.log

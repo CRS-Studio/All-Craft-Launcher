@@ -1,3 +1,5 @@
+import { officialSiteUrl } from './branding'
+
 export type UpdateChannel = 'stable' | 'beta'
 
 export type UpdateStatus =
@@ -36,7 +38,10 @@ export interface AppUpdateResult {
   message: string
 }
 
-export const updateBaseUrl = ''
+const rawUpdateBaseOverride = String(import.meta.env.VITE_ACL_UPDATE_BASE_URL ?? '').trim()
+const rawUpdateBase = rawUpdateBaseOverride || `${officialSiteUrl}/updates`
+
+export const updateBaseUrl = rawUpdateBase.replace(/\/+$/, '')
 
 export function normalizeUpdatePlatform(platform = ''): string {
   const value = platform.trim().toLowerCase()
@@ -53,8 +58,20 @@ export function updateChannelLabel(channel: UpdateChannel): string {
   return channel === 'beta' ? '测试版' : '正式版'
 }
 
-export function updateEndpoints(_channel: UpdateChannel, _platform = ''): string[] {
-  return []
+export function updateEndpoints(channel: UpdateChannel, platform = ''): string[] {
+  if (!updateBaseUrl) {
+    return []
+  }
+  const normalizedPlatform = normalizeUpdatePlatform(platform)
+  const suffix = normalizedPlatform ? `?platform=${encodeURIComponent(normalizedPlatform)}` : ''
+  const endpoints = [
+    `${updateBaseUrl}/${channel}.json${suffix}`,
+    `https://api.aclmc.com/api/v1/app-updates/${channel}${suffix}`,
+  ]
+  if (!rawUpdateBaseOverride) {
+    endpoints.push(`https://download.aclmc.com/updates/${channel}.json${suffix}`)
+  }
+  return endpoints
 }
 
 export function updateEndpoint(channel: UpdateChannel, platform = ''): string {
@@ -203,7 +220,7 @@ export async function runUpdateCheck(
   const endpoint = endpoints[0] ?? ''
   if (!endpoint) {
     return updateResult('not-configured', channel, currentVersion, {
-      message: '开源版请前往 GitHub 仓库的 Releases 页面获取更新',
+      message: '更新源尚未配置',
     })
   }
   let lastError: AppUpdateResult | null = null

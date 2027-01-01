@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { navigationItems, type NavId } from '../navigation'
+import { useAclClient } from '../composables/useAclClient'
 import AclIcon from './AclIcon.vue'
+
+const client = useAclClient()
 
 const props = defineProps<{
   active: NavId
@@ -21,6 +24,12 @@ const pillStyle = computed(() => ({
   transform: `translate3d(calc(var(--nav-step) * ${activeIndex.value}), 0, 0)`,
 }))
 
+const friendAttention = computed(
+  () =>
+    client.friendsOverview.value.incomingRequests.length +
+    client.friendsOverview.value.incomingInvites.length +
+    client.friendsOverview.value.incomingJoinRequests.length,
+)
 </script>
 
 <template>
@@ -39,6 +48,7 @@ const pillStyle = computed(() => ({
     >
       <AclIcon :name="item.icon" :size="20" />
       <span>{{ item.label }}</span>
+      <span v-if="item.id === 'online' && friendAttention > 0" class="bottom-nav__badge">{{ friendAttention }}</span>
     </button>
   </nav>
 </template>
@@ -51,12 +61,14 @@ const pillStyle = computed(() => ({
   position: absolute;
   bottom: 16px;
   left: 50%;
-  z-index: 50;
+  z-index: 80;
   display: flex;
   padding: var(--nav-pad);
-  border: 1px solid var(--border);
+  border: 1px solid color-mix(in srgb, var(--border) 78%, transparent);
   border-radius: 16px;
-  background: var(--nav-surface);
+  background: var(--surface);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   box-shadow:
     0 16px 34px -24px var(--shadow),
     0 2px 8px -6px var(--shadow-soft);

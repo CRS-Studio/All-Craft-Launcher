@@ -18,6 +18,7 @@ import OnlinePage from './pages/OnlinePage.vue'
 import PersonalizePage from './pages/PersonalizePage.vue'
 import SkinLibraryPage from './pages/SkinLibraryPage.vue'
 import NewsPage from './pages/NewsPage.vue'
+import AccountPage from './pages/AccountPage.vue'
 import SettingsPage from './pages/SettingsPage.vue'
 
 const pageComponents: Record<NavId, Component> = {
@@ -27,6 +28,7 @@ const pageComponents: Record<NavId, Component> = {
   personalize: markRaw(PersonalizePage),
   skins: markRaw(SkinLibraryPage),
   news: markRaw(NewsPage),
+  account: markRaw(AccountPage),
   settings: markRaw(SettingsPage),
 }
 
@@ -140,7 +142,7 @@ const theme = computed(() => client.config.value.theme)
 const iconTheme = computed(() => client.config.value.iconTheme)
 const motionEnabled = computed(() => client.config.value.animationsEnabled !== false)
 const transparencyEnabled = computed(() => client.config.value.transparencyEnabled !== false)
-const backgroundImage = computed(() => client.config.value.backgroundImage)
+const backgroundImage = computed(() => client.customWallpaper.value)
 const hasBackground = computed(() => backgroundImage.value.length > 0)
 watch(
   [theme, hasBackground, backgroundImage],
@@ -157,9 +159,32 @@ watch(
   { immediate: true },
 )
 
+let unmounted = false
 let appReadySent = false
 let documentVisible = isDocumentVisible()
 let removeVisibilityListener: (() => void) | null = null
+let presenceHeartbeatBusy = false
+let presenceHeartbeatTimer: number | undefined
+let presenceHeartbeatKick: number | undefined
+
+function pulsePresence(): void {
+  if (unmounted || presenceHeartbeatBusy) {
+    return
+  }
+  presenceHeartbeatBusy = true
+  void client.refreshFriendsOverview(true)
+    .catch(() => undefined)
+    .finally(() => {
+      presenceHeartbeatBusy = false
+    })
+}
+
+function schedulePresenceHeartbeat(): void {
+  window.clearInterval(presenceHeartbeatTimer)
+  window.clearTimeout(presenceHeartbeatKick)
+  presenceHeartbeatKick = window.setTimeout(() => pulsePresence(), 1200)
+  presenceHeartbeatTimer = window.setInterval(() => pulsePresence(), 20000)
+}
 
 watch(
   () => client.ready.value,
@@ -242,10 +267,11 @@ const activeDownloadTask = computed(() => {
   if (bedrockId) {
     const progress = client.bedrockInstallProgress.value[bedrockId]
     const bedrockLabel = progress?.label
-      || (progress?.phase === 'probing' ? '正在测速并选择下载源'
+      || (progress?.phase === 'probing' ? '正在连接下载源'
         : progress?.phase === 'verifying' ? '正在校验安装包'
-        : progress?.phase === 'extracting' ? '正在解包游戏文件'
-        : progress?.phase === 'installing' ? '正在注册游戏文件'
+        : progress?.phase === 'authorizing' ? '正在验证游戏授权'
+        : progress?.phase === 'extracting' ? '正在安装游戏文件'
+        : progress?.phase === 'installing' ? '正在完成安装'
         : '正在下载游戏文件')
     return {
       kind: 'bedrock' as const,
@@ -326,16 +352,27 @@ function resumeBackgroundWork(): void {
 
 function handleWindowFocusChange(): void {
   syncBackgroundWorkClass()
+  if (documentVisible && document.hasFocus()) {
+    window.clearTimeout(presenceHeartbeatKick)
+    presenceHeartbeatKick = window.setTimeout(() => pulsePresence(), 350)
+  }
+}
+
+function handleSettingsOpen(): void {
+  client.navigate('settings')
 }
 
 onMounted(() => {
   documentVisible = isDocumentVisible()
   void client.init()
+  void client.loadCustomWallpaper()
   window.addEventListener('keydown', handleGlobalKeydown)
   window.addEventListener('resize', clampFloatToViewport)
   window.addEventListener('blur', handleWindowFocusChange)
   window.addEventListener('focus', handleWindowFocusChange)
+  window.addEventListener('acl:settings-open', handleSettingsOpen)
   syncBackgroundWorkClass()
+  schedulePresenceHeartbeat()
   removeVisibilityListener = onDocumentVisibility((visible) => {
     if (documentVisible === visible) return
     documentVisible = visible
@@ -344,17 +381,24 @@ onMounted(() => {
       return
     }
     resumeBackgroundWork()
+    presenceHeartbeatKick = window.setTimeout(() => pulsePresence(), 300)
   })
 })
 
 onBeforeUnmount(() => {
+  unmounted = true
   window.removeEventListener('keydown', handleGlobalKeydown)
   window.removeEventListener('resize', clampFloatToViewport)
   window.removeEventListener('blur', handleWindowFocusChange)
   window.removeEventListener('focus', handleWindowFocusChange)
+  window.removeEventListener('acl:settings-open', handleSettingsOpen)
   document.documentElement.classList.remove('acl-background-paused')
   removeVisibilityListener?.()
   removeVisibilityListener = null
+  window.clearInterval(presenceHeartbeatTimer)
+  window.clearTimeout(presenceHeartbeatKick)
+  presenceHeartbeatTimer = undefined
+  presenceHeartbeatKick = undefined
 })
 
 </script>
@@ -450,11 +494,11 @@ onBeforeUnmount(() => {
     </div>
     <div v-if="client.trayQuitPrompt.value" class="quit-mask" role="dialog" aria-modal="true" aria-label="退出确认" @click.self="client.trayQuitPrompt.value = false">
       <section class="quit-dialog">
-        <h2>退出启动器</h2>
+        <h2>{{ client.quitPromptTitle.value }}</h2>
         <p>是否退出？</p>
         <footer>
           <button class="quit-button" type="button" @click="client.trayQuitPrompt.value = false">取消</button>
-          <button class="quit-primary" type="button" @click="client.quitApplication()">退出</button>
+          <button class="quit-primary" type="button" @click="client.stopNetworkingAndQuit()">退出</button>
         </footer>
       </section>
     </div>
@@ -473,6 +517,11 @@ onBeforeUnmount(() => {
     radial-gradient(ellipse 30% 56% at 79% 110%, var(--glow-b) 0%, color-mix(in srgb, var(--glow-b) 78%, transparent) 34%, color-mix(in srgb, var(--glow-b) 34%, transparent) 58%, transparent 82%);
   background-repeat: no-repeat;
   color: var(--text);
+  border-radius: 12px;
+}
+
+html.acl-maximized .app-shell {
+  border-radius: 0;
 }
 
 .app-shell::before {
@@ -541,7 +590,7 @@ onBeforeUnmount(() => {
   position: relative;
   width: 100%;
   height: 100%;
-  padding: 44px 0 88px;
+  padding: 44px 0 0;
 }
 
 .page-stage {
@@ -660,13 +709,27 @@ onBeforeUnmount(() => {
 }
 
 .download-float__track span {
+  position: relative;
   display: block;
   width: 100%;
   height: 100%;
+  overflow: hidden;
   border-radius: inherit;
-  background: var(--accent);
+  background: linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 80%, #fff));
   transform-origin: left center;
-  transition: transform 480ms cubic-bezier(0.22, 0.8, 0.36, 1);
+  will-change: transform;
+  transition: transform 500ms cubic-bezier(0.22, 0.8, 0.36, 1);
+}
+
+.download-float__track span::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 52%;
+  background: linear-gradient(100deg, transparent, rgba(255, 255, 255, 0.4), transparent);
+  transform: translateX(-140%);
+  display: none;
+  pointer-events: none;
 }
 
 .download-float__meta {

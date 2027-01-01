@@ -86,15 +86,64 @@ unsafe extern "C" {
     fn acl_bedrock_game_install(core: *mut AclCore, request_json: *const c_char) -> AclResult;
     fn acl_bedrock_install_cancel(core: *mut AclCore, request_json: *const c_char) -> AclResult;
     fn acl_bedrock_launch(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_network_local_address(core: *mut AclCore, request_json: *const c_char) -> AclResult;
     fn acl_bedrock_addon_list(core: *mut AclCore, request_json: *const c_char) -> AclResult;
     fn acl_bedrock_addon_import(core: *mut AclCore, request_json: *const c_char) -> AclResult;
     fn acl_bedrock_cape_select(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_bedrock_skin_save(core: *mut AclCore, request_json: *const c_char) -> AclResult;
     fn acl_bedrock_addon_remove(core: *mut AclCore, request_json: *const c_char) -> AclResult;
     fn acl_bedrock_resource_search(core: *mut AclCore, request_json: *const c_char) -> AclResult;
     fn acl_bedrock_resource_install(core: *mut AclCore, request_json: *const c_char) -> AclResult;
     fn acl_bedrock_resource_detail(core: *mut AclCore, request_json: *const c_char) -> AclResult;
     fn acl_launch_window_status(core: *mut AclCore, request_json: *const c_char) -> AclResult;
     fn acl_launch_cancel(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_multiplayer_overview(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_multiplayer_room_save(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_multiplayer_room_remove(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_multiplayer_friend_save(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_multiplayer_friend_remove(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_multiplayer_lan_alive(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_multiplayer_scan_lan(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_multiplayer_probe_stun(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_lobby_overview(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_lobby_refresh(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_lobby_room_publish(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_lobby_room_remove(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_lobby_room_policy_set(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_lobby_room_policy_get(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_lobby_server_publish(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_lobby_server_remove(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_terracotta_status(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_terracotta_install(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_terracotta_cancel(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_terracotta_start(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_terracotta_join(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_terracotta_reset(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_terracotta_stop(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_bedrock_tunnel_start(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_bedrock_tunnel_stop(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_bedrock_tunnel_status(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_friend_account_send_code(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_friend_account_register(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_friend_account_verify_email(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_friend_account_login(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_friend_account_refresh_session(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_friend_account_login_2fa(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_friend_account_login_2fa_resend(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_friend_account_logout(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_friend_account_rename(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_friend_account_set_avatar(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_friend_account_link_microsoft(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_friend_account_unlink_microsoft(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_friend_account_2fa_code(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_friend_account_2fa_enable(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_friend_account_2fa_disable(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_friend_account_delete_code(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_friend_account_delete(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_friend_account_sessions(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_friend_account_session_revoke(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_friend_account_password_change(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_friend_account_password_reset(core: *mut AclCore, request_json: *const c_char) -> AclResult;
     fn acl_resource_search(core: *mut AclCore, request_json: *const c_char) -> AclResult;
     fn acl_resource_versions(core: *mut AclCore, request_json: *const c_char) -> AclResult;
     fn acl_resource_import_files(core: *mut AclCore, request_json: *const c_char) -> AclResult;
@@ -105,8 +154,32 @@ unsafe extern "C" {
     fn acl_network_probe(request_json: *const c_char) -> AclResult;
     fn acl_skin_library_search(core: *mut AclCore, request_json: *const c_char) -> AclResult;
     fn acl_skin_library_texture_direct(request_json: *const c_char) -> AclResult;
+    fn acl_friend_overview(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_friend_add(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_friend_request_respond(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_friend_request_cancel(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_friend_remove(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_friend_update(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_friend_invite_create(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_friend_invite_respond(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_friend_invite_cancel(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_friend_join_request_create(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_friend_join_request_respond(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_friend_join_request_cancel(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_server_cores(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_server_versions(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_server_inspect(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_server_install(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_server_list(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_server_prepare(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_server_configure(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_server_status(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_server_start(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_server_stop(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_server_backup(core: *mut AclCore, request_json: *const c_char) -> AclResult;
     fn acl_java_verify(core: *mut AclCore, request_json: *const c_char) -> AclResult;
     fn acl_version_repair(core: *mut AclCore, request_json: *const c_char) -> AclResult;
+    fn acl_version_import_game(core: *mut AclCore, request_json: *const c_char) -> AclResult;
     fn acl_mods_scan(core: *mut AclCore, request_json: *const c_char) -> AclResult;
     fn acl_world_backups(core: *mut AclCore, request_json: *const c_char) -> AclResult;
     fn acl_world_backup(core: *mut AclCore, request_json: *const c_char) -> AclResult;
@@ -261,15 +334,64 @@ core_command_async!(bedrock_runtime_auto_update, acl_bedrock_runtime_auto_update
 core_command_parallel!(bedrock_game_install, acl_bedrock_game_install);
 core_command_parallel!(bedrock_install_cancel, acl_bedrock_install_cancel);
 core_command_async!(bedrock_launch, acl_bedrock_launch);
+core_command!(network_local_address, acl_network_local_address);
 core_command!(bedrock_addon_list, acl_bedrock_addon_list);
 core_command_async!(bedrock_addon_import, acl_bedrock_addon_import);
 core_command!(bedrock_cape_select, acl_bedrock_cape_select);
+core_command!(bedrock_skin_save, acl_bedrock_skin_save);
 core_command!(bedrock_addon_remove, acl_bedrock_addon_remove);
 core_command_async!(bedrock_resource_search, acl_bedrock_resource_search);
 core_command_async!(bedrock_resource_install, acl_bedrock_resource_install);
 core_command_async!(bedrock_resource_detail, acl_bedrock_resource_detail);
 core_command_async!(launch_window_status, acl_launch_window_status);
 core_command_async!(launch_cancel, acl_launch_cancel);
+core_command!(multiplayer_overview, acl_multiplayer_overview);
+core_command!(multiplayer_room_save, acl_multiplayer_room_save);
+core_command!(multiplayer_room_remove, acl_multiplayer_room_remove);
+core_command!(multiplayer_friend_save, acl_multiplayer_friend_save);
+core_command!(multiplayer_friend_remove, acl_multiplayer_friend_remove);
+core_command_async!(multiplayer_lan_alive, acl_multiplayer_lan_alive);
+core_command_async!(multiplayer_scan_lan, acl_multiplayer_scan_lan);
+core_command_async!(multiplayer_probe_stun, acl_multiplayer_probe_stun);
+core_command!(lobby_overview, acl_lobby_overview);
+core_command!(lobby_refresh, acl_lobby_refresh);
+core_command!(lobby_room_publish, acl_lobby_room_publish);
+core_command!(lobby_room_remove, acl_lobby_room_remove);
+core_command!(lobby_room_policy_set, acl_lobby_room_policy_set);
+core_command!(lobby_room_policy_get, acl_lobby_room_policy_get);
+core_command!(lobby_server_publish, acl_lobby_server_publish);
+core_command!(lobby_server_remove, acl_lobby_server_remove);
+core_command!(terracotta_status, acl_terracotta_status);
+core_command_parallel!(terracotta_install, acl_terracotta_install);
+core_command_parallel!(terracotta_cancel, acl_terracotta_cancel);
+core_command_parallel!(terracotta_stop, acl_terracotta_stop);
+core_command_async!(terracotta_start, acl_terracotta_start);
+core_command_async!(terracotta_join, acl_terracotta_join);
+core_command_async!(terracotta_reset, acl_terracotta_reset);
+core_command_async!(bedrock_tunnel_start, acl_bedrock_tunnel_start);
+core_command_parallel!(bedrock_tunnel_stop, acl_bedrock_tunnel_stop);
+core_command!(bedrock_tunnel_status, acl_bedrock_tunnel_status);
+core_command_async!(friend_account_send_code, acl_friend_account_send_code);
+core_command_async!(friend_account_register, acl_friend_account_register);
+core_command_async!(friend_account_verify_email, acl_friend_account_verify_email);
+core_command_async!(friend_account_login, acl_friend_account_login);
+core_command_async!(friend_account_refresh_session, acl_friend_account_refresh_session);
+core_command_async!(friend_account_login_2fa, acl_friend_account_login_2fa);
+core_command_async!(friend_account_login_2fa_resend, acl_friend_account_login_2fa_resend);
+core_command_async!(friend_account_logout, acl_friend_account_logout);
+core_command_async!(friend_account_rename, acl_friend_account_rename);
+core_command_async!(friend_account_set_avatar, acl_friend_account_set_avatar);
+core_command!(friend_account_link_microsoft, acl_friend_account_link_microsoft);
+core_command!(friend_account_unlink_microsoft, acl_friend_account_unlink_microsoft);
+core_command_async!(friend_account_2fa_code, acl_friend_account_2fa_code);
+core_command_async!(friend_account_2fa_enable, acl_friend_account_2fa_enable);
+core_command_async!(friend_account_2fa_disable, acl_friend_account_2fa_disable);
+core_command_async!(friend_account_delete_code, acl_friend_account_delete_code);
+core_command_async!(friend_account_delete, acl_friend_account_delete);
+core_command_async!(friend_account_sessions, acl_friend_account_sessions);
+core_command_async!(friend_account_session_revoke, acl_friend_account_session_revoke);
+core_command_async!(friend_account_password_change, acl_friend_account_password_change);
+core_command_async!(friend_account_password_reset, acl_friend_account_password_reset);
 core_command_parallel!(resource_search, acl_resource_search);
 core_command_parallel!(resource_versions, acl_resource_versions);
 core_command_async!(resource_import_files, acl_resource_import_files);
@@ -310,8 +432,32 @@ async fn skin_library_texture(request: Option<Value>) -> Result<Value, String> {
     .await
     .map_err(|error| format!("core task failed: {error}"))?
 }
+core_command!(friend_overview, acl_friend_overview);
+core_command!(friend_add, acl_friend_add);
+core_command!(friend_request_respond, acl_friend_request_respond);
+core_command!(friend_request_cancel, acl_friend_request_cancel);
+core_command!(friend_remove, acl_friend_remove);
+core_command!(friend_update, acl_friend_update);
+core_command_async!(friend_invite_create, acl_friend_invite_create);
+core_command!(friend_invite_respond, acl_friend_invite_respond);
+core_command!(friend_invite_cancel, acl_friend_invite_cancel);
+core_command_async!(friend_join_request_create, acl_friend_join_request_create);
+core_command_async!(friend_join_request_respond, acl_friend_join_request_respond);
+core_command!(friend_join_request_cancel, acl_friend_join_request_cancel);
+core_command!(server_cores, acl_server_cores);
+core_command_async!(server_versions, acl_server_versions);
+core_command_async!(server_inspect, acl_server_inspect);
+core_command_async!(server_install, acl_server_install);
+core_command!(server_list, acl_server_list);
+core_command_async!(server_prepare, acl_server_prepare);
+core_command!(server_configure, acl_server_configure);
+core_command!(server_status, acl_server_status);
+core_command_async!(server_start, acl_server_start);
+core_command_async!(server_stop, acl_server_stop);
+core_command!(server_backup, acl_server_backup);
 core_command!(java_verify, acl_java_verify);
 core_command_async!(version_repair, acl_version_repair);
+core_command_async!(version_import_game, acl_version_import_game);
 core_command!(mods_scan, acl_mods_scan);
 core_command!(world_backups, acl_world_backups);
 core_command_async!(world_backup, acl_world_backup);
@@ -939,7 +1085,8 @@ fn install_app_update(app: tauri::AppHandle, path: String) -> Result<(), String>
     {
         use std::os::windows::process::CommandExt;
         const DETACHED_PROCESS: u32 = 0x00000008;
-        let data_root = resolve_data_root();
+        // Replace the launcher entry file in place when running from the Windows
+        // SFX build, so the desktop shortcut and portable data root stay the same.
         let mut launch_path = path.clone();
         if let Ok(sfx_raw) = std::env::var("ACL_SFX_PATH") {
             let sfx_path = std::path::PathBuf::from(sfx_raw.trim());
@@ -963,7 +1110,8 @@ fn install_app_update(app: tauri::AppHandle, path: String) -> Result<(), String>
         }
         let mut command = std::process::Command::new(&launch_path);
         command.creation_flags(DETACHED_PROCESS);
-        command.env("ACL_HOME", &data_root);
+        // The updated entry stays in the same folder, so the SFX root and all
+        // portable data remain in that folder without carrying an old path over.
         if let Some(parent) = launch_path.parent() {
             command.current_dir(parent);
         }
@@ -1043,6 +1191,7 @@ fn install_app_update(app: tauri::AppHandle, path: String) -> Result<(), String>
                 let moved_old = !bundle.exists() || std::fs::rename(&bundle, &backup).is_ok();
                 if moved_old && copy_directory_all(&extracted_app, &bundle).is_ok() {
                     launch_target = bundle.clone();
+                    // Keep existing accounts/config/skins when the app bundle is replaced.
                     let old_data = backup.join("Contents").join("MacOS").join("ACL");
                     let new_data = bundle.join("Contents").join("MacOS").join("ACL");
                     if old_data.is_dir() && !new_data.exists() {
@@ -1090,6 +1239,64 @@ fn install_app_update(app: tauri::AppHandle, path: String) -> Result<(), String>
 }
 
 static LAUNCHER_LANGUAGE: OnceLock<Mutex<String>> = OnceLock::new();
+
+fn wallpaper_file_path() -> Result<std::path::PathBuf, String> {
+    let root = resolve_data_root();
+    Ok(std::path::PathBuf::from(root).join("ACL").join("wallpaper.dat"))
+}
+
+#[tauri::command]
+fn wallpaper_load() -> Result<Option<String>, String> {
+    let path = wallpaper_file_path()?;
+    match std::fs::read_to_string(&path) {
+        Ok(text) => {
+            let trimmed = text.trim();
+            if trimmed.starts_with("data:image/") && trimmed.len() <= 8 * 1024 * 1024 {
+                Ok(Some(trimmed.to_string()))
+            } else {
+                Ok(None)
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("failed to read wallpaper: {error}")),
+    }
+}
+
+#[tauri::command]
+fn wallpaper_save(data: String) -> Result<bool, String> {
+    let trimmed = data.trim();
+    if !(trimmed.starts_with("data:image/png;base64,")
+        || trimmed.starts_with("data:image/jpeg;base64,")
+        || trimmed.starts_with("data:image/jpg;base64,")
+        || trimmed.starts_with("data:image/webp;base64,"))
+    {
+        return Err("unsupported wallpaper data".to_string());
+    }
+    if trimmed.len() > 8 * 1024 * 1024 {
+        return Err("wallpaper image is too large".to_string());
+    }
+    let path = wallpaper_file_path()?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| format!("failed to create data folder: {error}"))?;
+    }
+    let temp = path.with_extension("dat.tmp");
+    std::fs::write(&temp, trimmed.as_bytes()).map_err(|error| format!("failed to write wallpaper: {error}"))?;
+    if path.exists() {
+        let _ = std::fs::remove_file(&path);
+    }
+    std::fs::rename(&temp, &path).map_err(|error| format!("failed to save wallpaper: {error}"))?;
+    Ok(true)
+}
+
+#[tauri::command]
+fn wallpaper_clear() -> Result<bool, String> {
+    let path = wallpaper_file_path()?;
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(error) => Err(format!("failed to clear wallpaper: {error}")),
+    }
+}
 
 #[tauri::command]
 async fn open_directory(app: tauri::AppHandle, path: String) -> Result<bool, String> {
@@ -1267,8 +1474,7 @@ mod windows_picker {
     }
 }
 
-#[tauri::command]
-fn pick_files(title: Option<String>, extensions: Option<Vec<String>>, multiple: Option<bool>) -> Result<Vec<String>, String> {
+fn pick_files_blocking(title: Option<String>, extensions: Option<Vec<String>>, multiple: Option<bool>) -> Result<Vec<String>, String> {
     let prompt = title.unwrap_or_else(|| "选择文件".to_string());
     let allow_multiple = multiple.unwrap_or(true);
     let exts: Vec<String> = extensions
@@ -1277,7 +1483,6 @@ fn pick_files(title: Option<String>, extensions: Option<Vec<String>>, multiple: 
         .map(|item| item.trim().trim_start_matches('.').to_lowercase())
         .filter(|item| !item.is_empty() && item.chars().all(|ch| ch.is_ascii_alphanumeric()))
         .collect();
-    #[cfg(target_os = "linux")]
     let patterns = if exts.is_empty() {
         "*.*".to_string()
     } else {
@@ -1285,6 +1490,7 @@ fn pick_files(title: Option<String>, extensions: Option<Vec<String>>, multiple: 
     };
     #[cfg(target_os = "windows")]
     {
+        let _ = &patterns;
         return windows_picker::pick_files(prompt, exts, allow_multiple);
     }
     #[cfg(target_os = "macos")]
@@ -1359,7 +1565,13 @@ fn pick_files(title: Option<String>, extensions: Option<Vec<String>>, multiple: 
 }
 
 #[tauri::command]
-fn pick_directory(title: Option<String>) -> Result<Option<String>, String> {
+async fn pick_files(title: Option<String>, extensions: Option<Vec<String>>, multiple: Option<bool>) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || pick_files_blocking(title, extensions, multiple))
+        .await
+        .map_err(|error| format!("无法打开文件选择器：{error}"))?
+}
+
+fn pick_directory_blocking(title: Option<String>) -> Result<Option<String>, String> {
     let prompt = title.unwrap_or_else(|| "选择文件夹".to_string());
     #[cfg(target_os = "windows")]
     {
@@ -1405,6 +1617,13 @@ fn pick_directory(title: Option<String>) -> Result<Option<String>, String> {
         }
         return Err("未找到系统目录选择器，请手动输入路径".to_string());
     }
+}
+
+#[tauri::command]
+async fn pick_directory(title: Option<String>) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || pick_directory_blocking(title))
+        .await
+        .map_err(|error| format!("无法打开目录选择器：{error}"))?
 }
 
 #[tauri::command]
@@ -1524,6 +1743,7 @@ fn show_main_window(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.set_skip_taskbar(false);
         ensure_taskbar_style(&window);
+        let _ = window.set_always_on_top(false);
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
@@ -1693,12 +1913,6 @@ fn apply_linux_corner_radius(window: &tauri::WebviewWindow) {
 }
 
 fn resolve_data_root() -> String {
-    if let Ok(override_root) = std::env::var("ACL_HOME") {
-        let trimmed = override_root.trim();
-        if !trimmed.is_empty() {
-            return trimmed.to_string();
-        }
-    }
     #[cfg(target_os = "windows")]
     {
         static WINDOWS_ROOT: OnceLock<String> = OnceLock::new();
@@ -1932,13 +2146,8 @@ fn resolve_windows_sfx_data_root() -> String {
     if let Ok(sfx_root) = std::env::var("ACL_SFX_ROOT") {
         let trimmed = sfx_root.trim().to_string();
         if !trimmed.is_empty() {
-            let sfx_path = std::path::PathBuf::from(&trimmed);
-            if is_temp_update_root(&sfx_path) && acl_data_score(&sfx_path) < 5 {
-                if let Some(recovered) = recover_legacy_data_root() {
-                    repair_legacy_update_entry(&recovered, &sfx_path);
-                    return recovered.to_string_lossy().into_owned();
-                }
-            }
+            // The public SFX entry always owns its own folder. Never scan other
+            // folders or inherit a root from a previous launcher/update.
             return trimmed;
         }
     }
@@ -1976,12 +2185,14 @@ fn maybe_create_desktop_shortcut(root: &str) {
     if marker.exists() {
         return;
     }
+    // Only the public SFX entry should manage the desktop shortcut. Running the
+    // extracted inner executable directly (for diagnostics or development) must
+    // never replace the user's shortcut with a cache folder that has no data.
     let source = std::env::var("ACL_SFX_PATH")
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::current_exe().ok());
+        .map(PathBuf::from);
     let Some(source) = source else {
         return;
     };
@@ -2018,8 +2229,30 @@ fn maybe_create_desktop_shortcut(root: &str) {
     }
     let shortcut = desktop.join("All Craft Launcher.lnk");
     if shortcut.exists() {
-        let _ = std::fs::write(&marker, b"existing-shortcut");
-        return;
+        // Keep another healthy launcher shortcut untouched; only repair a
+        // shortcut whose target has been moved or deleted.
+        let shortcut_escaped = powershell_single_quote(&shortcut.to_string_lossy());
+        let target_output = std::process::Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                &format!(
+                    "$ws = New-Object -ComObject WScript.Shell; $s = $ws.CreateShortcut('{}'); if ($s.TargetPath) {{ $s.TargetPath }}",
+                    shortcut_escaped
+                ),
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+        let old_target = target_output
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
+            .unwrap_or_default();
+        if old_target.is_empty() || Path::new(&old_target).is_file() {
+            let _ = std::fs::write(&marker, b"existing-shortcut");
+            return;
+        }
     }
     let legacy_folder = desktop.join("All Craft Launcher");
     let legacy_shortcut = legacy_folder.join("All Craft Launcher.lnk");
@@ -2032,8 +2265,8 @@ fn maybe_create_desktop_shortcut(root: &str) {
         powershell_single_quote(&working_text),
         powershell_single_quote(&source_text),
     );
-    
-    
+    // Mark the one-time attempt before spawning PowerShell so later launches never
+    // create (or touch) the desktop shortcut again.
     let _ = std::fs::write(&marker, b"creating");
     let created = std::process::Command::new("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
@@ -2160,12 +2393,6 @@ fn instance_key(root: &str) -> u64 {
 
 #[cfg(target_os = "windows")]
 fn instance_root() -> String {
-    if let Ok(override_root) = std::env::var("ACL_HOME") {
-        let trimmed = override_root.trim();
-        if !trimmed.is_empty() {
-            return trimmed.to_string();
-        }
-    }
     if let Ok(sfx_root) = std::env::var("ACL_SFX_ROOT") {
         let trimmed = sfx_root.trim();
         if !trimmed.is_empty() {
@@ -2188,7 +2415,6 @@ fn instance_window_file(root: &str) -> std::path::PathBuf {
 }
 
 #[cfg(target_os = "windows")]
-#[allow(dead_code)]
 fn read_instance_pid(root: &str) -> Option<u32> {
     std::fs::read_to_string(instance_window_file(root))
         .ok()
@@ -2393,6 +2619,72 @@ fn deploy_bundled_helpers(root: &str) {
     }
 }
 
+fn deploy_auto_lan_helper(root: &str) {
+    let bin_dir = std::path::Path::new(root).join("ACL").join("bin");
+    let _ = std::fs::create_dir_all(&bin_dir);
+    let helpers: [(&str, &[u8]); 5] = [
+        ("auto-lan-26.4.1.jar", include_bytes!("../resources/auto-lan-26.4.1.jar")),
+        ("auto-lan-26.3.0.jar", include_bytes!("../resources/auto-lan-26.3.0.jar")),
+        ("auto-lan-26.2.0.jar", include_bytes!("../resources/auto-lan-26.2.0.jar")),
+        ("auto-lan-26.1.jar", include_bytes!("../resources/auto-lan-26.1.jar")),
+        ("auto-lan-1.21.10.jar", include_bytes!("../resources/auto-lan-1.21.10.jar")),
+    ];
+    for (name, data) in helpers {
+        let path = bin_dir.join(name);
+        let needs_write = std::fs::metadata(&path)
+            .map(|meta| meta.len() as usize != data.len())
+            .unwrap_or(true);
+        if needs_write {
+            let _ = std::fs::write(&path, data);
+        }
+    }
+}
+
+fn deploy_bedrock_tunnel_helper(root: &str) {
+    let bin_dir = std::path::Path::new(root).join("ACL").join("bin");
+    let _ = std::fs::create_dir_all(&bin_dir);
+    #[cfg(target_os = "windows")]
+    {
+        const CORE: &[u8] = include_bytes!("../resources/easytier/windows-x86_64/easytier-core.exe");
+        const PACKET: &[u8] = include_bytes!("../resources/easytier/windows-x86_64/Packet.dll");
+        for (name, data) in [("easytier-core.exe", CORE), ("Packet.dll", PACKET)] {
+            let path = bin_dir.join(name);
+            let needs_write = std::fs::metadata(&path)
+                .map(|meta| meta.len() as usize != data.len())
+                .unwrap_or(true);
+            if needs_write {
+                let _ = std::fs::write(&path, data);
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        const CORE: &[u8] = include_bytes!("../resources/easytier/macos-aarch64/easytier-core");
+        let path = bin_dir.join("easytier-core");
+        let needs_write = std::fs::metadata(&path)
+            .map(|meta| meta.len() as usize != CORE.len())
+            .unwrap_or(true);
+        if needs_write {
+            let _ = std::fs::write(&path, CORE);
+        }
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755));
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        const CORE: &[u8] = include_bytes!("../resources/easytier/linux-x86_64/easytier-core");
+        let path = bin_dir.join("easytier-core");
+        let needs_write = std::fs::metadata(&path)
+            .map(|meta| meta.len() as usize != CORE.len())
+            .unwrap_or(true);
+        if needs_write {
+            let _ = std::fs::write(&path, CORE);
+        }
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755));
+    }
+}
+
 fn deploy_loader_metadata_snapshots(root: &str) {
     let bin_dir = std::path::Path::new(root).join("ACL").join("bin");
     let _ = std::fs::create_dir_all(&bin_dir);
@@ -2441,6 +2733,8 @@ pub fn run() {
             #[cfg(target_os = "windows")]
             deploy_bundled_helpers(&root);
             deploy_loader_metadata_snapshots(&root);
+            deploy_auto_lan_helper(&root);
+            deploy_bedrock_tunnel_helper(&root);
             let shortcut_root = root.clone();
             std::thread::spawn(move || {
                 maybe_create_desktop_shortcut(&shortcut_root);
@@ -2563,15 +2857,64 @@ pub fn run() {
             bedrock_game_install,
             bedrock_install_cancel,
             bedrock_launch,
+            network_local_address,
             bedrock_addon_list,
             bedrock_addon_import,
             bedrock_cape_select,
+            bedrock_skin_save,
             bedrock_addon_remove,
             bedrock_resource_search,
             bedrock_resource_install,
             bedrock_resource_detail,
             launch_window_status,
             launch_cancel,
+            multiplayer_overview,
+            multiplayer_room_save,
+            multiplayer_room_remove,
+            multiplayer_friend_save,
+            multiplayer_friend_remove,
+            multiplayer_lan_alive,
+            multiplayer_scan_lan,
+            multiplayer_probe_stun,
+            lobby_overview,
+            lobby_refresh,
+            lobby_room_publish,
+            lobby_room_remove,
+            lobby_room_policy_set,
+            lobby_room_policy_get,
+            lobby_server_publish,
+            lobby_server_remove,
+            terracotta_status,
+            terracotta_install,
+            terracotta_cancel,
+            terracotta_start,
+            terracotta_join,
+            terracotta_reset,
+            terracotta_stop,
+            bedrock_tunnel_start,
+            bedrock_tunnel_stop,
+            bedrock_tunnel_status,
+            friend_account_send_code,
+            friend_account_register,
+            friend_account_verify_email,
+            friend_account_login,
+            friend_account_refresh_session,
+            friend_account_login_2fa,
+            friend_account_login_2fa_resend,
+            friend_account_logout,
+            friend_account_rename,
+            friend_account_set_avatar,
+            friend_account_link_microsoft,
+            friend_account_unlink_microsoft,
+            friend_account_2fa_code,
+            friend_account_2fa_enable,
+            friend_account_2fa_disable,
+            friend_account_delete_code,
+            friend_account_delete,
+            friend_account_sessions,
+            friend_account_session_revoke,
+            friend_account_password_change,
+            friend_account_password_reset,
             resource_search,
             resource_versions,
             resource_import_files,
@@ -2583,8 +2926,32 @@ pub fn run() {
             network_status,
             skin_library_search,
             skin_library_texture,
+            friend_overview,
+            friend_add,
+            friend_request_respond,
+            friend_request_cancel,
+            friend_remove,
+            friend_update,
+            friend_invite_create,
+            friend_invite_respond,
+            friend_invite_cancel,
+            friend_join_request_create,
+            friend_join_request_respond,
+            friend_join_request_cancel,
+            server_cores,
+            server_versions,
+            server_inspect,
+            server_install,
+            server_list,
+            server_prepare,
+            server_configure,
+            server_status,
+            server_start,
+            server_stop,
+            server_backup,
             java_verify,
             version_repair,
+            version_import_game,
             mods_scan,
             world_backups,
             world_backup,
@@ -2593,6 +2960,9 @@ pub fn run() {
             http_get_text,
             download_app_update,
             install_app_update,
+            wallpaper_load,
+            wallpaper_save,
+            wallpaper_clear,
             open_directory,
             pick_files,
             pick_directory,

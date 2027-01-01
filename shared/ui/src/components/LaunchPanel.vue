@@ -64,7 +64,7 @@ const exportDialogOpen = ref(false)
 const exportForm = reactive({ name: '', description: '', author: '', version: '1.0.0' })
 
 function syncManagerMeta(entry: ManagedVersion | null): void {
-  managerMeta.name = entry?.customName ?? ''
+  managerMeta.name = entry?.customName || entry?.id || ''
   managerMeta.description = entry?.description ?? ''
   managerMeta.favorite = Boolean(entry?.favorite)
   managerMeta.category = entry?.category ?? ''
@@ -86,15 +86,31 @@ async function saveManagerMeta(): Promise<void> {
   managerBusy.value = true
   managerNotice.value = ''
   managerError.value = ''
+  const nextName = managerMeta.name.trim()
+  if (!nextName) {
+    managerBusy.value = false
+    managerError.value = '请输入自定义游戏版本显示名'
+    return
+  }
   try {
-    await client.updateVersionMeta(entry.edition, entry.id, {
-      name: managerMeta.name,
+    const saved = await client.updateVersionMeta(entry.edition, entry.id, {
+      name: nextName,
       description: managerMeta.description,
       favorite: managerMeta.favorite,
       category: managerMeta.category,
       icon: managerMeta.icon,
     })
-    managerNotice.value = '版本信息已保存'
+    const nextId = saved.versionId || nextName
+    const nextEntry = managerVisibleEntries.value.find(
+      (item) => managerKey(item) === managerKey({ edition: entry.edition, id: nextId }),
+    )
+    if (nextEntry) {
+      managerSelectedKey.value = managerKey(nextEntry)
+      syncManagerMeta(nextEntry)
+    } else {
+      syncManagerMeta(entry)
+    }
+    managerNotice.value = nextId !== entry.id ? `已保存，版本已重命名为“${nextId}”` : '版本信息已保存'
   } catch (cause) {
     managerError.value = cause instanceof Error ? cause.message : '保存版本信息失败'
   } finally {
@@ -163,6 +179,15 @@ async function exportManagerScript(): Promise<void> {
   }
 }
 const repairing = ref(false)
+const reinstallArmed = ref(false)
+const managerMode = ref<'versions' | 'modpacks'>('versions')
+const modpackEdition = ref<Edition>('java')
+const importDialogOpen = ref(false)
+const importPath = ref('')
+const importName = ref('')
+const importBusy = ref(false)
+const importError = ref('')
+const importNotice = ref('')
 let managerHashRequest = 0
 const compatDialogOpen = ref(false)
 const launching = ref(false)
@@ -250,6 +275,21 @@ const managerVisibleEntries = computed(() =>
     return true
   }),
 )
+function managerIsModpack(entry: ManagedVersion): boolean {
+  if (entry.category === '整合包') return true
+  if ((entry.description || '').includes('整合包')) return true
+  return (entry.customName || '').includes('整合包') && !(entry.id || '').startsWith('26.')
+}
+const managerModpackEntries = computed(() =>
+  managerVisibleEntries.value.filter((entry) => entry.edition === modpackEdition.value && managerIsModpack(entry)),
+)
+const managerModpackCount = computed(() =>
+  managerVisibleEntries.value.filter((entry) => managerIsModpack(entry)).length,
+)
+const managerModpackCounts = computed(() => ({
+  java: managerVisibleEntries.value.filter((entry) => entry.edition === 'java' && managerIsModpack(entry)).length,
+  bedrock: managerVisibleEntries.value.filter((entry) => entry.edition === 'bedrock' && managerIsModpack(entry)).length,
+}))
 const managerSections = computed(() => {
   const groups: Array<{ id: string; label: string; hint: string; entries: ManagedVersion[] }> = [
     { id: 'vanilla', label: '原版', hint: '正式版', entries: [] },
@@ -328,11 +368,7 @@ const memorySettingLabel = computed(() => {
   }
   return `${config.memoryMb} MB`
 })
-const versionList = computed(() => {
-  const list = client.editionVersions.value
-  if (edition.value !== 'bedrock') return list
-  return list.filter((item) => item.hasExecutable !== false || item.type === 'compat' || item.runtimeManaged === true)
-})
+const versionList = computed(() => client.editionVersions.value)
 const compatibility = computed(() => client.bedrockCompatibility.value)
 const bedrockCompatLayer = computed(() =>
   edition.value === 'bedrock' && compatibility.value !== null && !compatibility.value.native,
@@ -554,8 +590,8 @@ async function retryAutoUpdate(): Promise<void> {
   }
 }
 
-async function minimizeAfterLaunch(): Promise<void> {
-  if (!client.config.value.minimizeOnLaunch) {
+async function minimizeAfterLaunch(force = false): Promise<void> {
+  if (!force && !client.config.value.minimizeOnLaunch) {
     return
   }
   if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) {
@@ -695,7 +731,7 @@ async function waitForGameWindow(
   }
   const compatBedrock = edition === 'bedrock' && bedrockCompatLayer.value
   const deadline = performance.now() + (compatBedrock ? 180_000 : 90_000)
-  const steadyPollMs = edition === 'bedrock' ? 240 : 160
+  const steadyPollMs = edition === 'bedrock' ? 320 : 180
   let pollCount = 0
   while (performance.now() < deadline) {
     if (run !== launchRun) return false
@@ -855,6 +891,9 @@ async function runBedrockLaunch(run: number): Promise<boolean> {
     }
     await holdLaunchStage(stageAt, 120)
     if (run !== launchRun) return false
+    // Bedrock is GPU/memory sensitive: get the WebView2 launcher out of the
+    // foreground as soon as the game process starts.
+    void minimizeAfterLaunch(true)
     stageAt = setLaunchStage(steps, 'spawn')
     if (!(await waitForGameWindow(run, early.result.pid, 'bedrock', steps))) return false
     await succeedLaunch()
@@ -867,6 +906,7 @@ async function runBedrockLaunch(run: number): Promise<boolean> {
   }
   await holdLaunchStage(stageAt, 120)
   if (run !== launchRun) return false
+  void minimizeAfterLaunch(true)
   if (!(await waitForGameWindow(run, launched.pid, 'bedrock', steps))) return false
   await succeedLaunch()
   return true
@@ -889,8 +929,8 @@ async function handleLaunch(): Promise<void> {
     return
   }
   if (bedrockNeedsCompatSetup.value) {
-    
-    
+    // The compatibility layer's setup window may have been completed since
+    // the last refresh; check again before sending the user back to it.
     await client.refreshBedrockCompatibility()
     const fresh = compatibility.value
     if (fresh && !fresh.native && fresh.compatible && fresh.ready && fresh.prepared === false) {
@@ -1079,7 +1119,10 @@ async function toggleVersionSettings(): Promise<void> {
   pickerOpen.value = false
   noticeVisible.value = false
   settingsOpen.value = true
+  managerMode.value = 'versions'
   removeArmed.value = false
+  reinstallArmed.value = false
+  importDialogOpen.value = false
   managerNotice.value = ''
   managerError.value = ''
   managerBusy.value = false
@@ -1112,9 +1155,150 @@ function selectManagerVersion(entry: ManagedVersion): void {
   }
   managerSelectedKey.value = managerKey(entry)
   removeArmed.value = false
+  reinstallArmed.value = false
   managerNotice.value = ''
   managerError.value = ''
   void loadManagerHash(entry)
+}
+
+function firstManagerEntryForMode(): ManagedVersion | null {
+  if (managerMode.value === 'modpacks') {
+    return managerModpackEntries.value[0] ?? null
+  }
+  return managerVisibleEntries.value[0] ?? null
+}
+
+function selectFirstManagerEntry(): void {
+  const first = firstManagerEntryForMode()
+  if (first) {
+    managerSelectedKey.value = managerKey(first)
+    void loadManagerHash(first)
+  } else {
+    managerSelectedKey.value = ''
+  }
+}
+
+function switchManagerMode(mode: 'versions' | 'modpacks'): void {
+  if (managerBusy.value || removing.value) return
+  managerMode.value = mode
+  reinstallArmed.value = false
+  managerNotice.value = ''
+  managerError.value = ''
+  const current = managerSelected.value
+  if (mode === 'versions') {
+    if (!current) selectFirstManagerEntry()
+    return
+  }
+  if (current && managerIsModpack(current)) {
+    modpackEdition.value = current.edition
+    return
+  }
+  const first = managerModpackEntries.value[0] ?? null
+  if (first) {
+    managerSelectedKey.value = managerKey(first)
+    void loadManagerHash(first)
+  } else {
+    managerSelectedKey.value = ''
+  }
+}
+
+function switchModpackEdition(next: Edition): void {
+  if (managerBusy.value || removing.value) return
+  modpackEdition.value = next
+  reinstallArmed.value = false
+  const first = managerModpackEntries.value[0] ?? null
+  if (first) {
+    managerSelectedKey.value = managerKey(first)
+    void loadManagerHash(first)
+  } else {
+    managerSelectedKey.value = ''
+  }
+}
+
+function openImportDialog(kind: 'game' | 'modpack' = 'game'): void {
+  importDialogOpen.value = true
+  importPath.value = ''
+  importName.value = ''
+  importError.value = ''
+  importNotice.value = ''
+  managerMode.value = kind === 'modpack' ? 'modpacks' : managerMode.value
+  importNotice.value = kind === 'modpack' ? '选择 .zip / .mrpack 整合包，或已下载的游戏版本文件夹' : ''
+}
+
+function closeImportDialog(): void {
+  if (importBusy.value) return
+  importDialogOpen.value = false
+  importError.value = ''
+}
+
+function stemOfPath(path: string): string {
+  const leaf = path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || ''
+  return leaf.replace(/\.(zip|mrpack|aclpack)$/i, '')
+}
+
+function useImportSelection(path: string): void {
+  importPath.value = path
+  importName.value = stemOfPath(path)
+  importError.value = ''
+}
+
+async function chooseImportFolder(): Promise<void> {
+  importError.value = ''
+  try {
+    const picked = await client.pickDirectory('选择要导入的游戏文件夹')
+    if (picked) useImportSelection(picked)
+  } catch (cause) {
+    importError.value = cause instanceof Error ? cause.message : '无法打开文件夹选择器'
+  }
+}
+
+async function chooseImportArchive(): Promise<void> {
+  importError.value = ''
+  try {
+    const picked = await client.pickFiles({ title: '选择整合包文件', extensions: ['zip', 'mrpack', 'aclpack'], multiple: false })
+    if (picked.length > 0) useImportSelection(picked[0])
+  } catch (cause) {
+    importError.value = cause instanceof Error ? cause.message : '无法打开文件选择器'
+  }
+}
+
+async function submitImport(): Promise<void> {
+  if (importBusy.value) return
+  const path = importPath.value.trim()
+  if (!path) {
+    importError.value = '请先选择游戏文件夹或整合包文件'
+    return
+  }
+  importBusy.value = true
+  importError.value = ''
+  importNotice.value = '正在识别并导入，整合包下载模组时请稍候…'
+  try {
+    const result = await client.importGame(path, importName.value.trim() || undefined)
+    importDialogOpen.value = false
+    managerNotice.value = result.warnings?.length ? `${result.message}（${result.warnings[0]}）` : result.message
+    managerError.value = ''
+    await Promise.allSettled([client.refreshVersions('java'), client.refreshVersions('bedrock')])
+    if (result.kind === 'modpack') {
+      managerMode.value = 'modpacks'
+      modpackEdition.value = result.edition
+    } else {
+      managerMode.value = 'versions'
+    }
+    const importedKey = `${result.edition}:${result.id}`
+    const imported = managerVisibleEntries.value.find((entry) => managerKey(entry) === importedKey)
+    if (imported) {
+      managerSelectedKey.value = managerKey(imported)
+      syncManagerMeta(imported)
+      void loadManagerHash(imported)
+    } else {
+      selectFirstManagerEntry()
+    }
+  } catch (cause) {
+    importError.value = cause instanceof Error ? cause.message : '导入失败'
+    importNotice.value = ''
+  } finally {
+    importBusy.value = false
+  }
 }
 
 async function toggleManagerSpecial(key: 'showAprilFools' | 'showLegacyVersions'): Promise<void> {
@@ -1212,20 +1396,29 @@ async function openManagerSubdirectory(kind: 'version' | 'saves' | 'mods' | 'scr
   }
 }
 
-async function repairManagerVersion(): Promise<void> {
+async function repairManagerVersion(mode: 'missing' | 'full' = 'missing'): Promise<void> {
   const entry = managerSelected.value
-  if (!entry || entry.edition !== 'java' || repairing.value || removing.value) {
+  if (!entry || repairing.value || removing.value || isCompatEntry(entry)) {
     return
   }
   repairing.value = true
   managerNotice.value = ''
   managerError.value = ''
+  if (mode === 'full') {
+    managerNotice.value = `正在重新下载并覆盖安装 ${editionNameOf(entry.edition)} ${entry.id}，请勿关闭启动器…`
+  }
   try {
-    const result = await client.repairJavaVersion(entry.id)
+    const result = await client.repairVersion(entry.edition, entry.id, mode)
     if (result.healthy) {
-      managerNotice.value = result.repaired ? `已补全 ${result.repairedFiles} 个文件` : '文件完整，无需补全'
+      if (mode === 'full') {
+        managerNotice.value = '已覆盖重装完成，游戏文件已恢复完整'
+      } else {
+        managerNotice.value = result.repaired ? `已校验并补全 ${result.repairedFiles} 个文件` : '文件完整，无需补全'
+      }
     } else {
-      managerError.value = result.issues[0] ? `${result.issues[0].kind === 'missing' ? '缺少文件' : '文件损坏'}：${result.issues[0].path}` : '补全失败'
+      managerError.value = result.issues?.[0]
+        ? `${result.issues[0].kind === 'missing' ? '缺少文件' : '文件损坏'}：${result.issues[0].path}`
+        : '补全失败'
     }
     void loadManagerHash(entry)
   } catch (cause) {
@@ -1233,6 +1426,21 @@ async function repairManagerVersion(): Promise<void> {
   } finally {
     repairing.value = false
   }
+}
+
+async function reinstallManagerVersion(): Promise<void> {
+  const entry = managerSelected.value
+  if (!entry || entry.edition !== 'bedrock' || repairing.value || removing.value || isCompatEntry(entry)) {
+    return
+  }
+  if (!reinstallArmed.value) {
+    reinstallArmed.value = true
+    managerNotice.value = '再次点击“覆盖重装”将重新下载并覆盖当前基岩版文件（存档保留）'
+    managerError.value = ''
+    return
+  }
+  reinstallArmed.value = false
+  await repairManagerVersion('full')
 }
 
 async function openManagerDirectory(): Promise<void> {
@@ -1483,12 +1691,41 @@ watch(
       width="1000px"
       @close="settingsOpen = false"
     >
+      <div class="vm-mode-tabs" role="tablist" aria-label="版本管理分类">
+        <button
+          class="vm-mode-tab"
+          :class="{ 'is-active': managerMode === 'versions' }"
+          type="button"
+          role="tab"
+          data-manager-mode="versions"
+          :aria-selected="managerMode === 'versions'"
+          @click="switchManagerMode('versions')"
+        >
+          <AclIcon name="apps_24_regular" :size="14" />
+          <span>游戏版本</span>
+          <small>{{ managerVisibleEntries.length }}</small>
+        </button>
+        <button
+          class="vm-mode-tab"
+          :class="{ 'is-active': managerMode === 'modpacks' }"
+          type="button"
+          role="tab"
+          data-manager-mode="modpacks"
+          :aria-selected="managerMode === 'modpacks'"
+          @click="switchManagerMode('modpacks')"
+        >
+          <AclIcon name="box_24_regular" :size="14" />
+          <span>整合包</span>
+          <small>{{ managerModpackCount }}</small>
+        </button>
+      </div>
       <div class="version-manager">
         <aside class="vm-sidebar" aria-label="已安装版本列表">
-          <div class="vm-sidebar__head">
-            <span>已安装版本</span>
-            <span class="vm-sidebar__count">{{ managerVisibleEntries.length }}</span>
-          </div>
+          <template v-if="managerMode === 'versions'">
+            <div class="vm-sidebar__head">
+              <span>已安装版本</span>
+              <span class="vm-sidebar__count">{{ managerVisibleEntries.length }}</span>
+            </div>
           <div class="vm-special">
             <button
               class="vm-special__button"
@@ -1531,6 +1768,10 @@ watch(
               </div>
             </Transition>
           </div>
+            <button class="vm-import-button" type="button" data-manager-import="game" @click="openImportDialog('game')">
+              <AclIcon name="folder_24_regular" :size="14" />
+              <span>导入游戏</span>
+            </button>
           <div v-if="managerSections.length > 0" class="vm-list">
             <section v-for="group in managerSections" :key="group.id" class="vm-group">
               <header class="vm-group__head">
@@ -1565,10 +1806,77 @@ watch(
               </ul>
             </section>
           </div>
-          <div v-else class="vm-empty">
-            <p>暂无已安装版本</p>
-            <button type="button" @click="goDownloadFromManager">前往下载</button>
-          </div>
+            <div v-else class="vm-empty">
+              <p>暂无已安装版本</p>
+              <div class="vm-empty__actions">
+                <button type="button" @click="goDownloadFromManager">前往下载</button>
+                <button type="button" class="vm-empty__import" data-manager-import="empty" @click="openImportDialog('game')">导入游戏</button>
+              </div>
+            </div>
+          </template>
+          <template v-else>
+            <div class="vm-sidebar__head">
+              <span>整合包版本</span>
+              <span class="vm-sidebar__count">{{ managerModpackCount }}</span>
+            </div>
+            <div class="vm-subtabs" role="tablist" aria-label="整合包版本类型">
+              <button
+                type="button"
+                role="tab"
+                :aria-selected="modpackEdition === 'java'"
+                :class="{ 'is-active': modpackEdition === 'java' }"
+                @click="switchModpackEdition('java')"
+              >
+                Java 版 <small>{{ managerModpackCounts.java }}</small>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                :aria-selected="modpackEdition === 'bedrock'"
+                :class="{ 'is-active': modpackEdition === 'bedrock' }"
+                @click="switchModpackEdition('bedrock')"
+              >
+                基岩版 <small>{{ managerModpackCounts.bedrock }}</small>
+              </button>
+            </div>
+            <div v-if="managerModpackEntries.length > 0" class="vm-list">
+              <section class="vm-group">
+                <ul class="vm-group__list">
+                  <li v-for="entry in managerModpackEntries" :key="managerKey(entry)">
+                    <button
+                      class="vm-item"
+                      :class="{ 'is-selected': managerKey(entry) === managerSelectedKey }"
+                      type="button"
+                      @click="selectManagerVersion(entry)"
+                    >
+                      <span class="vm-item__icon-wrap">
+                        <AclIcon v-if="entry.icon" :name="entry.icon" :size="19" />
+                        <img
+                          v-else
+                          class="vm-item__icon"
+                          :src="entry.edition === 'java' ? '/logos/java-edition-app.png' : '/logos/bedrock-edition-app.png'"
+                          alt=""
+                          draggable="false"
+                        />
+                      </span>
+                      <span class="vm-item__copy">
+                        <strong>{{ managerVersionLabel(entry) }}</strong>
+                        <small>{{ managerEntrySubtitle(entry) }}</small>
+                      </span>
+                      <span v-if="isCurrentManagerVersion(entry)" class="vm-item__badge">当前</span>
+                    </button>
+                  </li>
+                </ul>
+              </section>
+            </div>
+            <div v-else class="vm-empty">
+              <p>还没有{{ modpackEdition === 'java' ? ' Java 版' : '基岩版' }}整合包</p>
+              <div class="vm-empty__actions">
+                <button type="button" @click="goDownloadFromManager">前往下载</button>
+                <button type="button" class="vm-empty__import" data-manager-import="modpack" @click="openImportDialog('modpack')">导入整合包</button>
+              </div>
+            </div>
+          </template>
         </aside>
 
         <div v-if="managerSelected" class="version-settings">
@@ -1683,9 +1991,20 @@ watch(
                 <AclIcon name="folder_24_regular" :size="13" />
                 <span>截图文件夹</span>
               </button>
-              <button v-if="managerSelected.edition === 'java'" class="vm-action" type="button" :disabled="managerBusy || repairing || removing || isCompatEntry(managerSelected)" @click="repairManagerVersion">
+              <button v-if="!isCompatEntry(managerSelected)" class="vm-action" type="button" :disabled="managerBusy || repairing || removing" @click="repairManagerVersion('missing')">
                 <AclIcon name="arrow_clockwise_20_regular" :size="13" />
-                <span>{{ repairing ? '补全中' : '补全文件' }}</span>
+                <span>{{ repairing ? '处理中' : '补全文件' }}</span>
+              </button>
+              <button
+                v-if="managerSelected.edition === 'bedrock' && !isCompatEntry(managerSelected)"
+                class="vm-action"
+                :class="{ 'is-armed': reinstallArmed }"
+                type="button"
+                :disabled="managerBusy || repairing || removing"
+                @click="reinstallManagerVersion"
+              >
+                <AclIcon name="arrow_download_24_regular" :size="13" />
+                <span>{{ repairing ? '重装中' : reinstallArmed ? '再次点击确认重装' : '覆盖重装' }}</span>
               </button>
               <button
                 class="version-settings__remove"
@@ -1706,8 +2025,9 @@ watch(
             <h3 class="vs-col__title">版本信息</h3>
             <div class="vs-meta-form">
               <label class="vs-meta-field">
-                <span>显示名称</span>
+                <span>自定义游戏版本显示名</span>
                 <input v-model="managerMeta.name" type="text" maxlength="64" :placeholder="managerSelected.id" />
+                <small class="vs-meta-hint">改名会同步修改版本文件夹</small>
               </label>
               <div class="vs-meta-field">
                 <span>分类</span>
@@ -1768,8 +2088,13 @@ watch(
           </section>
         </div>
         <div v-else class="vm-blank">
-          <p>还没有已安装的游戏版本</p>
-          <button type="button" @click="goDownloadFromManager">前往下载</button>
+          <p>{{ managerMode === 'modpacks' ? '还没有已安装的整合包' : '还没有已安装的游戏版本' }}</p>
+          <div class="vm-empty__actions">
+            <button type="button" @click="goDownloadFromManager">前往下载</button>
+            <button type="button" class="vm-empty__import" @click="openImportDialog(managerMode === 'modpacks' ? 'modpack' : 'game')">
+              {{ managerMode === 'modpacks' ? '导入整合包' : '导入游戏' }}
+            </button>
+          </div>
         </div>
       </div>
       <template #footer>
@@ -1783,6 +2108,52 @@ watch(
       @close="closeCompatDialog"
       @installed="handleCompatibilityInstalled"
     />
+
+    <AclDialog
+      :open="importDialogOpen"
+      title="导入游戏"
+      subtitle="自动识别 Java 版、基岩版和整合包"
+      width="560px"
+      @close="closeImportDialog"
+    >
+      <div class="import-dialog">
+        <p class="import-dialog__hint">
+          选择游戏文件夹或整合包文件，导入后可以改版本名。
+        </p>
+        <div class="import-dialog__picks">
+          <button type="button" :disabled="importBusy" @click="chooseImportFolder">
+            <AclIcon name="folder_24_regular" :size="16" />
+            <span>选择游戏文件夹</span>
+          </button>
+          <button type="button" :disabled="importBusy" @click="chooseImportArchive">
+            <AclIcon name="box_24_regular" :size="16" />
+            <span>选择整合包压缩包</span>
+          </button>
+        </div>
+        <div v-if="importPath" class="import-dialog__selected" :title="importPath">
+          <AclIcon name="checkmark_16_regular" :size="14" />
+          <span>{{ importPath }}</span>
+        </div>
+        <label class="vs-meta-field">
+          <span>版本名称</span>
+          <input v-model="importName" type="text" maxlength="80" :disabled="importBusy" placeholder="默认使用文件夹名" />
+        </label>
+        <p v-if="importError" class="import-dialog__error" role="alert">{{ importError }}</p>
+        <p v-else-if="importNotice" class="import-dialog__notice" role="status">{{ importNotice }}</p>
+      </div>
+      <template #footer>
+        <button class="export-dialog__cancel" type="button" :disabled="importBusy" @click="closeImportDialog">取消</button>
+        <button
+          class="export-dialog__confirm"
+          type="button"
+          :disabled="importBusy || !importPath.trim()"
+          @click="submitImport"
+        >
+          <span v-if="importBusy" class="launch-spinner" aria-hidden="true" />
+          <span>{{ importBusy ? '正在导入' : '开始导入' }}</span>
+        </button>
+      </template>
+    </AclDialog>
 
     <AclDialog :open="exportDialogOpen" title="导出整合包" width="540px" @close="exportDialogOpen = false">
       <div class="export-form">
@@ -3125,6 +3496,12 @@ watch(
   transition: border-color 130ms ease;
 }
 
+.vs-meta-hint {
+  color: var(--text-3);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
 .vs-meta-field textarea {
   height: auto;
   min-height: 82px;
@@ -3271,6 +3648,220 @@ watch(
   border-color: transparent;
   background: var(--accent);
   color: #fff;
+}
+
+
+.vm-mode-tabs {
+  display: inline-flex;
+  gap: 4px;
+  margin-bottom: 10px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-inset);
+}
+
+.vm-mode-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 640;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease, box-shadow 140ms ease;
+}
+
+.vm-mode-tab small {
+  min-width: 17px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--text-3);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.vm-mode-tab:hover {
+  color: var(--text);
+}
+
+.vm-mode-tab.is-active {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+
+.vm-mode-tab.is-active small {
+  background: var(--accent-soft, var(--surface-2));
+  color: var(--accent-strong);
+}
+
+.vm-import-button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 30px;
+  margin: 0 8px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 640;
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease, color 140ms ease;
+}
+
+.vm-import-button:hover {
+  border-color: var(--border-strong);
+  color: var(--accent-strong);
+}
+
+.vm-subtabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  margin: 0 8px 8px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.vm-subtabs button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 26px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 620;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.vm-subtabs button small {
+  color: var(--text-3);
+  font-size: 10px;
+}
+
+.vm-subtabs button.is-active {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.vm-subtabs button.is-active small {
+  color: var(--accent-strong);
+}
+
+.vm-empty__actions,
+.vm-blank .vm-empty__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.vm-empty__import {
+  border-color: var(--border-strong) !important;
+  color: var(--accent-strong) !important;
+}
+
+.vm-action.is-armed {
+  border-color: var(--danger, #d14343) !important;
+  color: var(--danger, #d14343) !important;
+}
+
+.import-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.import-dialog__hint {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.import-dialog__picks {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.import-dialog__picks button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 40px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+
+.import-dialog__picks button:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--surface);
+}
+
+.import-dialog__picks button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.import-dialog__selected {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  padding: 9px 11px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface-inset);
+  color: var(--text-2);
+  font-size: 11.5px;
+}
+
+.import-dialog__selected span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.import-dialog__error,
+.import-dialog__notice {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.import-dialog__error {
+  color: var(--danger, #d14343);
+}
+
+.import-dialog__notice {
+  color: var(--text-2);
 }
 
 </style>

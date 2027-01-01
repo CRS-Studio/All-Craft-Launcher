@@ -1,4 +1,4 @@
-export type NavId = 'launch' | 'download' | 'online' | 'personalize' | 'skins' | 'news' | 'settings'
+export type NavId = 'launch' | 'download' | 'online' | 'personalize' | 'skins' | 'news' | 'account' | 'settings'
 
 export interface NavItem {
   id: NavId
@@ -36,6 +36,11 @@ export const navigationItems: NavItem[] = [
     id: 'news',
     label: '资讯',
     icon: 'news_24_regular'
+  },
+  {
+    id: 'account',
+    label: '账户',
+    icon: 'contact_card_24_regular'
   },
   {
     id: 'settings',

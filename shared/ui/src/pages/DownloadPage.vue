@@ -22,6 +22,7 @@ import {
   type BedrockAddonPack,
   type BedrockCatalogVersion,
   type BedrockCompatibility,
+  type BedrockInstallProgress,
   type BedrockResourceItem,
   type DownloadSourceId,
   type DownloadSourceProbeItem,
@@ -573,17 +574,22 @@ const bedrockCatalogError = client.bedrockCatalogError
 const bedrockQuery = ref('')
 const bedrockChannel = ref<'release' | 'preview'>('release')
 const bedrockAllRows = computed(() => bedrockCatalogData.value?.versions ?? [])
+const selectedBedrock = computed(() => client.config.value.selectedBedrockVersion)
+const installedBedrockIds = computed(
+  () => new Set(client.versions.value.bedrock.filter((item) => item.hasExecutable === true).map((item) => item.id)),
+)
 function bedrockRowIsPreview(item: BedrockCatalogVersion): boolean {
   const channel = String(item.channel || '').toLowerCase()
   const type = String(item.type || '').toLowerCase()
   return channel === 'preview' || channel === 'beta' || type === 'preview' || type === 'beta'
 }
-const bedrockReleaseCount = computed(() => bedrockAllRows.value.filter((item) => !bedrockRowIsPreview(item)).length)
-const bedrockPreviewCount = computed(() => bedrockAllRows.value.filter((item) => bedrockRowIsPreview(item)).length)
+const bedrockVisibleRows = computed(() => bedrockAllRows.value)
+const bedrockReleaseCount = computed(() => bedrockVisibleRows.value.filter((item) => !bedrockRowIsPreview(item)).length)
+const bedrockPreviewCount = computed(() => bedrockVisibleRows.value.filter((item) => bedrockRowIsPreview(item)).length)
 const bedrockCatalogRows = computed(() => {
   const query = bedrockQuery.value.trim().toLowerCase()
   const preview = bedrockChannel.value === 'preview'
-  const rows = bedrockAllRows.value.filter((item) => bedrockRowIsPreview(item) === preview)
+  const rows = bedrockVisibleRows.value.filter((item) => bedrockRowIsPreview(item) === preview)
   return query
     ? rows.filter((item) => `${item.id} ${item.title ?? ''} ${item.type}`.toLowerCase().includes(query))
     : rows
@@ -643,10 +649,6 @@ const latestActionLabel = computed(() => {
   return '下载最新正式版'
 })
 const installing = computed(() => client.javaInstallTask.value?.status === 'running')
-const selectedBedrock = computed(() => client.config.value.selectedBedrockVersion)
-const installedBedrockIds = computed(
-  () => new Set(client.versions.value.bedrock.filter((item) => item.hasExecutable !== false).map((item) => item.id)),
-)
 const bedrockInstalledCount = computed(() => installedBedrockIds.value.size)
 type BedrockDownloadSourceId = 'auto' | 'official' | 'xbox-cn'
 const bedrockDownloadSource = ref<BedrockDownloadSourceId>('auto')
@@ -699,10 +701,10 @@ const bedrockLatestActionLabel = computed(() => {
       return `下载中 ${Math.floor(bedrockProgress(item.id)?.percent ?? 0)}%`
     }
     if (!item.directInstall) {
-      return '暂无直装包'
+      return '暂无安装包'
     }
     if (installedBedrockIds.value.has(item.id)) {
-      return selectedBedrock.value === item.id ? '已选中最新版' : '使用最新版'
+      return selectedBedrock.value === item.id ? '已安装最新版' : '使用最新版'
     }
     return '下载最新可安装版'
   }
@@ -981,6 +983,18 @@ async function removeBedrockLibraryPack(pack: BedrockAddonPack): Promise<void> {
   }
 }
 
+async function openBedrockFolder(kind: 'resource' | 'behavior' | 'skin'): Promise<void> {
+  const path = bedrockAddonPacks.value.directories?.[kind]
+  if (!path) {
+    bedrockAddonError.value = '尚未找到基岩版资源目录，请先安装基岩版或运行兼容层'
+    return
+  }
+  const result = await client.openManagedDirectory(path)
+  if (!result.ok) {
+    bedrockAddonError.value = result.message
+  }
+}
+
 async function openBedrockRuntimeInstall(): Promise<void> {
   if (bedrockAddonBusy.value) return
   bedrockAddonBusy.value = true
@@ -1117,7 +1131,7 @@ const bedrockDetailDownloads = computed(() => {
   const item = bedrockDetailItem.value
   if (!item) return []
   return Array.isArray(item.downloadsList)
-    ? item.downloadsList.filter((entry) => entry && entry.href && entry.internal === true)
+    ? item.downloadsList.filter((entry) => entry && entry.href)
     : []
 })
 const bedrockDetailDownload = computed(() => bedrockDetailDownloads.value[bedrockDetailDownloadIndex.value] ?? bedrockDetailDownloads.value[0] ?? null)
@@ -1194,12 +1208,6 @@ async function loadBedrockResources(targetPage = bedrockResourcePage.value): Pro
       ...(query ? { q: query } : {}),
     })
     if (token !== bedrockResourceToken || bedrockActiveResourceCategory.value !== category) return
-    if (result.items.length === 0 && page === 1 && !query) {
-      await new Promise((resolve) => setTimeout(resolve, 360))
-      if (token !== bedrockResourceToken || bedrockActiveResourceCategory.value !== category) return
-      result = await client.searchBedrockResources({ category, page, sort })
-      if (token !== bedrockResourceToken || bedrockActiveResourceCategory.value !== category) return
-    }
     const items = Array.isArray(result.items) ? result.items : []
     const pages = Math.max(1, Number(result.pages ?? 1))
     const total = Math.max(items.length, Number(result.total ?? items.length))
@@ -1422,14 +1430,6 @@ watch(bedrockInstalledCount, (count) => {
     void loadBedrockResources(1)
   }
 })
-watch(tab, (next) => {
-  if (next === 'bedrock') {
-    void loadBedrockAddons()
-    if (bedrockResourceSectionActive.value && bedrockResourceItems.value.length === 0 && !bedrockResourceLoading.value) {
-      void loadBedrockResources(1)
-    }
-  }
-})
 
 const bedrockCatalogList = ref<HTMLUListElement | null>(null)
 const resourceGrid = ref<HTMLElement | null>(null)
@@ -1468,42 +1468,38 @@ function revealCatalogRows(): void {
       }
       if (javaCatalogList.value) {
         playStaggerReveal(Array.from(javaCatalogList.value.children), {
-          fromAbove: true,
-          offsetY: -24,
-          durationMs: 300,
-          staggerMs: 30,
-          maxStaggerIndex: 12,
-          startScale: 0.975,
+          offsetY: 8,
+          durationMs: 220,
+          staggerMs: 18,
+          maxStaggerIndex: 10,
+          startScale: 1,
         })
       }
       if (bedrockCatalogList.value) {
         playStaggerReveal(Array.from(bedrockCatalogList.value.children), {
-          fromAbove: true,
-          offsetY: -24,
-          durationMs: 300,
-          staggerMs: 30,
-          maxStaggerIndex: 12,
-          startScale: 0.975,
+          offsetY: 8,
+          durationMs: 220,
+          staggerMs: 18,
+          maxStaggerIndex: 10,
+          startScale: 1,
         })
       }
       if (resourceGrid.value) {
         playStaggerReveal(Array.from(resourceGrid.value.children), {
-          fromAbove: true,
-          offsetY: -20,
-          durationMs: 290,
-          staggerMs: 26,
-          maxStaggerIndex: 11,
-          startScale: 0.98,
+          offsetY: 8,
+          durationMs: 220,
+          staggerMs: 16,
+          maxStaggerIndex: 8,
+          startScale: 1,
         })
       }
       if (libraryList.value) {
         playStaggerReveal(Array.from(libraryList.value.children), {
-          fromAbove: true,
-          offsetY: -20,
-          durationMs: 290,
-          staggerMs: 26,
-          maxStaggerIndex: 11,
-          startScale: 0.98,
+          offsetY: 8,
+          durationMs: 220,
+          staggerMs: 16,
+          maxStaggerIndex: 8,
+          startScale: 1,
         })
       }
     })
@@ -1525,8 +1521,7 @@ watch(
       return
     }
     void nextTick(() => {
-      playPanelReveal(downloadPageRoot.value, { offsetY: 18, durationMs: 280 })
-      revealCatalogRows()
+      playPanelReveal(downloadPageRoot.value, { offsetY: 10, durationMs: 220 })
     })
   },
   { flush: 'post' },
@@ -1579,7 +1574,6 @@ onMounted(() => {
     void client.loadJavaCatalog(false)
   }
   revealCatalogRows()
-  window.addEventListener('acl:page-display', revealCatalogRows)
   window.addEventListener('acl:page-display', syncRequestedDownloadTab)
   document.addEventListener('pointerdown', closeLibraryVersionOnOutside, true)
 })
@@ -1589,7 +1583,6 @@ onBeforeUnmount(() => {
   if (resourceSearchTimer !== undefined) {
     clearTimeout(resourceSearchTimer)
   }
-  window.removeEventListener('acl:page-display', revealCatalogRows)
   window.removeEventListener('acl:page-display', syncRequestedDownloadTab)
   document.removeEventListener('pointerdown', closeLibraryVersionOnOutside, true)
 })
@@ -1680,11 +1673,8 @@ function enterResourceCategory(kind: ResourceKind): void {
   markResourceCategoryVisited(kind)
   if (!restored) {
     void loadResources(1)
-    return
   }
-  if (!visited) {
-    void loadResources(resourcePage.value, { quiet: true })
-  }
+  void visited
 }
 
 watch(activeCategory, (next) => {
@@ -2364,7 +2354,7 @@ async function importBedrockResources(): Promise<void> {
   try {
     await client.loadBedrockAddons()
   } catch {
-    
+    // list refresh is best-effort; import result is surfaced below
   } finally {
     bedrockLibraryImporting.value = false
   }
@@ -2402,7 +2392,7 @@ function bedrockIsBusy(item: BedrockCatalogVersion): boolean {
   }
   const progress = bedrockProgress(item.id)
   return progress !== undefined && client.activeBedrockInstallId.value === item.id
-    && ['probing', 'downloading', 'verifying', 'extracting', 'installing', 'store'].includes(progress.phase)
+    && ['probing', 'downloading', 'verifying', 'authorizing', 'extracting', 'installing'].includes(progress.phase)
 }
 
 function formatSpeed(bytesPerSecond: number): string {
@@ -2419,14 +2409,13 @@ function bedrockCatalogActionLabel(item: BedrockCatalogVersion): string {
     }
     if (bedrockIsBusy(item)) {
       const progress = bedrockProgress(item.id)
-      if (progress?.phase === 'store') return '安装中'
       if (progress && progress.phase !== 'probing' && progress.phase !== 'downloading') {
         return `${Math.floor(progress.percent ?? 0)}%`
       }
       return progress?.phase === 'probing' ? '准备中' : `${Math.floor(progress?.percent ?? 0)}%`
     }
     if (installedBedrockIds.value.has(item.id)) {
-      return selectedBedrock.value === item.id ? '已选中' : '使用此版本'
+      return selectedBedrock.value === item.id ? '已安装' : '使用此版本'
     }
     return '下载'
   }
@@ -2451,34 +2440,51 @@ function bedrockCatalogTitle(item: BedrockCatalogVersion): string {
 }
 
 function bedrockRowMeta(item: BedrockCatalogVersion): string {
-  const base = `${item.id}，${formatDate(item.releaseTime)}，${bedrockVersionTypeLabel(item.type)}`
-  if (item.buildType === 'GDK' || (item.packageName || '').toLowerCase().endsWith('.msixvc')) {
-    return item.directInstall ? `${base} · GDK 启动器内解包安装` : `${base} · GDK`
-  }
-  if (item.directInstall) {
-    if (bedrockRowIsPreview(item)) {
-      return `${base} · UWP（预览版需商店许可）`
-    }
-    return `${base} · UWP 可直接启动`
-  }
-  return base
+  return `${item.id}，${formatDate(item.releaseTime)}，${bedrockVersionTypeLabel(item.type)}`
 }
 
-function bedrockProgressLabel(item: BedrockCatalogVersion): string {
+function bedrockMirrorHost(mirror: string): string {
+  return mirror.replace(/^https?:\/\//, '').split('/')[0] || mirror
+}
+
+function bedrockProgressIndeterminate(progress: BedrockInstallProgress | undefined): boolean {
+  if (!progress || client.activeBedrockInstallId.value !== progress.id) {
+    return false
+  }
+  if (['probing', 'verifying', 'authorizing', 'installing'].includes(progress.phase)) {
+    return true
+  }
+  return progress.phase === 'extracting' && !(progress.totalBytes > 0)
+}
+
+function bedrockProgressPrimary(item: BedrockCatalogVersion): string {
   const progress = bedrockProgress(item.id)
   if (!progress) {
     return '准备下载'
   }
+  const percent = Math.round(progress.percent ?? 0)
   if (progress.phase === 'probing') {
-    return '正在准备下载游戏文件'
+    return '正在连接下载源'
   }
-  if (progress.phase === 'store') {
-    return '正在等待 Microsoft Store 安装…'
+  if (progress.phase === 'downloading') {
+    return `下载中 ${percent}%`
   }
-  if (progress.phase !== 'downloading') {
-    return `${progress.label || '正在安装'} ${progress.percent.toFixed(1)}%`
+  return `${progress.label || '正在安装'} ${percent}%`
+}
+
+function bedrockProgressDetail(item: BedrockCatalogVersion): string {
+  const progress = bedrockProgress(item.id)
+  if (!progress) {
+    return ''
   }
-  return `下载中 ${progress.percent.toFixed(1)}% ${formatSize(progress.downloadedBytes)} / ${formatSize(progress.totalBytes)} ${formatSpeed(progress.speedBytesPerSecond)}`
+  const speed = progress.phase === 'downloading' && progress.speedBytesPerSecond > 0
+    ? formatSpeed(progress.speedBytesPerSecond)
+    : ''
+  if ((progress.phase === 'downloading' || progress.phase === 'extracting') && progress.totalBytes > 0) {
+    const bytes = `${formatSize(progress.downloadedBytes)} / ${formatSize(progress.totalBytes)}`
+    return speed ? `${bytes} · ${speed}` : bytes
+  }
+  return speed
 }
 
 async function handleBedrockCatalogAction(item: BedrockCatalogVersion): Promise<void> {
@@ -2502,14 +2508,16 @@ async function handleBedrockCatalogAction(item: BedrockCatalogVersion): Promise<
     }
     return
   }
+  const microsoft = client.accounts.value?.microsoft
+  if (!(microsoft?.linked && microsoft?.account?.name)) {
+    noticeError.value = true
+    notice.value = '请先登录微软账户'
+    client.showAppToast('请先登录微软账户', 3000)
+    return
+  }
   installingBedrockId.value = item.id
   try {
-    const summary = await client.installBedrockGame(item.id, false, bedrockDownloadSource.value)
-    if (summary.storeInstall && !summary.installed) {
-      noticeError.value = false
-      notice.value = summary.message || '已打开 Microsoft Store，请在商店完成安装后重试'
-      return
-    }
+    await client.installBedrockGame(item.id, false, bedrockDownloadSource.value)
     notice.value = client.config.value.autoSelectAfterInstall
       ? `${item.id} 已安装并选中`
       : `${item.id} 已安装`
@@ -2832,7 +2840,7 @@ function revealImage(event: Event): void {
           <p class="catalog-empty__title">没有符合条件的版本</p>
         </div>
 
-        <div v-else class="catalog-table acl-fade-in">
+        <div v-else class="catalog-table">
           <div class="catalog-columns" aria-hidden="true">
             <span />
             <span>版本</span>
@@ -3138,30 +3146,6 @@ function revealImage(event: Event): void {
     </div>
 
     <div v-else-if="tab === 'bedrock'" class="bedrock-download">
-      <nav class="bedrock-subnav" aria-label="基岩版内容分类">
-        <button type="button" :class="{ 'is-active': bedrockSection === 'versions' }" @click="selectBedrockSection('versions')">
-          <AclIcon name="cube_24_regular" :size="15" /><span>版本</span>
-        </button>
-        <button type="button" :class="{ 'is-active': bedrockSection === 'mods' }" @click="selectBedrockSection('mods')">
-          <AclIcon name="puzzle_piece_24_regular" :size="15" /><span>模组</span>
-        </button>
-        <button type="button" :class="{ 'is-active': bedrockSection === 'shaders' }" @click="selectBedrockSection('shaders')">
-          <AclIcon name="weather_sunny_24_regular" :size="15" /><span>光影</span>
-        </button>
-        <button type="button" :class="{ 'is-active': bedrockSection === 'textures' }" @click="selectBedrockSection('textures')">
-          <AclIcon name="image_multiple_24_regular" :size="15" /><span>材质</span>
-        </button>
-        <button type="button" :class="{ 'is-active': bedrockSection === 'maps' }" @click="selectBedrockSection('maps')">
-          <AclIcon name="globe_20_regular" :size="15" /><span>地图</span>
-        </button>
-        <button type="button" :class="{ 'is-active': bedrockSection === 'loaders' }" @click="selectBedrockSection('loaders')">
-          <AclIcon name="plug_connected_20_regular" :size="15" /><span>加载器</span>
-        </button>
-        <button type="button" :class="{ 'is-active': bedrockSection === 'library' }" @click="selectBedrockSection('library')">
-          <AclIcon name="library_24_regular" :size="15" /><span>我的资源</span>
-        </button>
-      </nav>
-      <template v-if="bedrockSection === 'versions'">
       <div v-if="bedrockCompatPlatform && compatibility" class="bedrock-compat-bar" :class="{ 'is-warn': !bedrockReady }">
         <span class="bedrock-compat-bar__badge">{{ bedrockStatusText }}</span>
         <strong>{{ compatibility.runtime.name }}</strong>
@@ -3190,6 +3174,19 @@ function revealImage(event: Event): void {
         <button v-if="autoUpdateStatus === 'failed'" type="button" @click="retryBedrockUpdate">重试</button>
       </div>
 
+      <nav class="bedrock-subnav" aria-label="基岩版功能导航">
+        <button type="button" :class="{ 'is-active': bedrockSection === 'versions' }" @click="selectBedrockSection('versions')">版本</button>
+        <button type="button" :class="{ 'is-active': bedrockSection === 'mods' }" @click="selectBedrockSection('mods')">模组</button>
+        <button type="button" :class="{ 'is-active': bedrockSection === 'textures' }" @click="selectBedrockSection('textures')">材质</button>
+        <button type="button" :class="{ 'is-active': bedrockSection === 'shaders' }" @click="selectBedrockSection('shaders')">光影</button>
+        <button type="button" :class="{ 'is-active': bedrockSection === 'maps' }" @click="selectBedrockSection('maps')">地图</button>
+        <button type="button" :class="{ 'is-active': bedrockSection === 'loaders' }" @click="selectBedrockSection('loaders')">组件</button>
+        <button type="button" :class="{ 'is-active': bedrockSection === 'library' }" @click="selectBedrockSection('library')">
+          已安装 <span v-if="bedrockLibraryCounts.all > 0">{{ bedrockLibraryCounts.all }}</span>
+        </button>
+      </nav>
+
+      <template v-if="bedrockSection === 'versions'">
       <div ref="bedrockCatalogRef" class="download-body download-body--bedrock">
         <aside class="release-ledger" aria-label="基岩版版本摘要">
           <div>
@@ -3279,7 +3276,7 @@ function revealImage(event: Event): void {
               <span class="acl-skeleton bedrock-skeleton__action" />
             </li>
           </ul>
-          <ul v-else-if="bedrockCatalogRows.length > 0" ref="bedrockCatalogList" class="bedrock-catalog__list acl-fade-in">
+          <ul v-else-if="bedrockCatalogRows.length > 0" ref="bedrockCatalogList" class="bedrock-catalog__list">
             <li
               v-for="item in pagedBedrockRows"
               :key="item.id"
@@ -3292,13 +3289,21 @@ function revealImage(event: Event): void {
             >
               <VersionLogo icon-kind="bedrock" :image="item.image" :alt="`基岩版 ${item.id} 官方图标`" :size="42" />
               <div class="bedrock-row__copy">
-                <strong>{{ bedrockCatalogTitle(item) }}</strong>
+                <div class="bedrock-row__title-line">
+                  <strong>{{ bedrockCatalogTitle(item) }}</strong>
+                  <span v-if="installedBedrockIds.has(item.id)" class="bedrock-row__installed-badge">已安装</span>
+                </div>
                 <span>{{ bedrockRowMeta(item) }}</span>
                 <div v-if="bedrockWindows && !installedBedrockIds.has(item.id) && bedrockProgress(item.id)" class="bedrock-row__progress">
                   <div class="bedrock-row__progress-head">
-                    <span>{{ bedrockProgressLabel(item) }}</span>
+                    <span class="bedrock-row__progress-label">
+                      <AclIcon
+                        :name="bedrockProgress(item.id)?.phase === 'downloading' ? 'arrow_download_24_regular' : 'cube_24_regular'"
+                        :size="12"
+                      />
+                      <span>{{ bedrockProgressPrimary(item) }}</span>
+                    </span>
                     <div class="bedrock-row__progress-end">
-                      <span v-if="bedrockProgress(item.id)?.mirror">{{ bedrockProgress(item.id)?.mirror }}</span>
                       <button
                         class="bedrock-row__cancel"
                         type="button"
@@ -3309,8 +3314,18 @@ function revealImage(event: Event): void {
                       </button>
                     </div>
                   </div>
-                  <div class="bedrock-row__bar" role="progressbar" :aria-valuenow="Math.round(bedrockProgress(item.id)?.percent ?? 0)" aria-valuemin="0" aria-valuemax="100">
-                    <i :style="{ transform: `scaleX(${Math.max(0.02, Math.min(1, (bedrockProgress(item.id)?.percent ?? 0) / 100))})` }" />
+                  <div
+                    class="bedrock-row__bar"
+                    :class="{ 'is-indeterminate': bedrockProgressIndeterminate(bedrockProgress(item.id)) }"
+                    role="progressbar"
+                    :aria-valuenow="Math.round(bedrockProgress(item.id)?.percent ?? 0)"
+                    aria-valuemin="0"
+                    aria-valuemax="100"
+                  >
+                    <i :style="{ transform: `scaleX(${Math.max(0, Math.min(1, (bedrockProgress(item.id)?.percent ?? 0) / 100))})` }" />
+                  </div>
+                  <div v-if="bedrockProgressDetail(item)" class="bedrock-row__progress-detail">
+                    {{ bedrockProgressDetail(item) }}
                   </div>
                 </div>
               </div>
@@ -3329,295 +3344,322 @@ function revealImage(event: Event): void {
           <PagerBar v-if="bedrockPageCount > 1" data-bedrock-pagination :page="bedrockPage" :pages="bedrockPageCount" @update:page="bedrockPage = $event" />
         </div>
       </div>
-
       </template>
 
-      <template v-else-if="bedrockResourceSectionActive">
-        <section class="bedrock-market">
-            <header class="resource-toolbar bedrock-market__toolbar">
-              <form class="resource-search" role="search" @submit.prevent="submitBedrockResourceSearch">
-                <AclIcon name="search_24_regular" :size="17" />
-                <input
-                  v-model="bedrockResourceQueryInput"
-                  type="search"
-                  :placeholder="`搜索基岩版${bedrockResourceSectionLabel}`"
-                  :aria-label="`搜索基岩版${bedrockResourceSectionLabel}`"
-                  spellcheck="false"
-                  autocomplete="off"
-                />
-                <button type="submit" :disabled="bedrockResourceLoading">搜索</button>
-              </form>
-              <div class="resource-toolbar__side">
-                <AclSelect
-                  v-model="bedrockResourceSort"
-                  :options="resourceSortOptions"
-                  prefix="排序"
-                  label="排序方式"
-                  auto
-                  data-bedrock-resource-sort
-                />
-                <span class="resource-toolbar__meta">
-                  {{ bedrockResourceLoading ? '正在加载' : bedrockResourceError ? '加载失败' : `${bedrockResourceTotal} 项` }}
-                </span>
+      <div v-else-if="bedrockResourceSectionActive" class="bedrock-market">
+        <div v-if="bedrockInstalledCount === 0" class="bedrock-market-locked">
+          <div class="resource-state">
+            <AclIcon name="puzzle_piece_24_regular" :size="26" />
+            <strong>安装基岩版后即可下载{{ bedrockResourceSectionLabel }}</strong>
+            <span>模组、材质、光影与地图会在安装至少一个基岩版后开放启动器内下载</span>
+            <button class="resource-state__action" type="button" @click="selectBedrockSection('versions')">前往版本目录</button>
+          </div>
+        </div>
+        <template v-else>
+          <header class="resource-toolbar bedrock-market__toolbar">
+            <form class="resource-search" role="search" @submit.prevent="submitBedrockResourceSearch">
+              <AclIcon name="search_24_regular" :size="17" />
+              <input
+                v-model="bedrockResourceQueryInput"
+                type="search"
+                :placeholder="`搜索基岩版${bedrockResourceSectionLabel}`"
+                :aria-label="`搜索基岩版${bedrockResourceSectionLabel}`"
+                spellcheck="false"
+              />
+              <button type="submit" :disabled="bedrockResourceLoading">搜索</button>
+            </form>
+            <div class="resource-toolbar__side">
+              <AclSelect
+                v-model="bedrockResourceSort"
+                :options="resourceSortOptions"
+                prefix="排序"
+                label="排序方式"
+                auto
+              />
+              <span class="resource-toolbar__meta">
+                {{ bedrockResourceLoading ? '正在加载' : bedrockResourceError ? '加载失败' : `${bedrockResourceTotal} 项` }}
+              </span>
+              <button v-if="bedrockResourceQuery" class="bedrock-market__retry" type="button" @click="clearBedrockResourceSearch">清空</button>
+            </div>
+          </header>
+          <div
+            v-if="bedrockResourceError || bedrockResourceNotice"
+            class="download-notice bedrock-compat-notice bedrock-market__notice"
+            :class="{ 'is-error': Boolean(bedrockResourceError) }"
+            role="status"
+          >
+            <AclIcon name="info_16_regular" :size="15" />
+            <span>{{ bedrockResourceError || bedrockResourceNotice }}</span>
+            <button v-if="bedrockResourceError" class="bedrock-market__retry" type="button" @click="loadBedrockResources(bedrockResourcePage)">重试</button>
+          </div>
+          <div v-if="bedrockResourceLoading && bedrockResourceItems.length === 0" class="resource-grid" aria-busy="true">
+            <article v-for="index in 6" :key="index" class="resource-card resource-card--skeleton" aria-hidden="true">
+              <div class="resource-skeleton__body">
+                <span class="acl-skeleton resource-skeleton__title" />
+                <span class="acl-skeleton resource-skeleton__author" />
+                <span class="acl-skeleton resource-skeleton__line" />
+                <span class="acl-skeleton resource-skeleton__line" />
+                <span class="acl-skeleton resource-skeleton__line is-short" />
+                <div class="resource-skeleton__tags"><span class="acl-skeleton" /><span class="acl-skeleton" /><span class="acl-skeleton" /></div>
+                <div class="resource-skeleton__foot"><span class="acl-skeleton resource-skeleton__stats" /><span class="acl-skeleton resource-skeleton__button" /></div>
               </div>
-            </header>
-
-            <p v-if="bedrockResourceNotice" class="download-notice bedrock-market__notice" role="status">
-              <AclIcon name="checkmark_16_regular" :size="14" />
-              <span>{{ bedrockResourceNotice }}</span>
-            </p>
-            <p v-if="bedrockResourceError" class="download-notice bedrock-market__notice is-error" role="alert">
-              <AclIcon name="info_16_regular" :size="14" />
-              <span>{{ bedrockResourceError }}</span>
-              <button type="button" class="bedrock-market__retry" @click="loadBedrockResources(bedrockResourcePage)">重试</button>
-            </p>
-
-            <div v-if="bedrockResourceLoading && bedrockResourceItems.length === 0" class="resource-grid" aria-busy="true" aria-label="正在读取基岩版资源">
-              <article v-for="index in 6" :key="index" class="resource-card resource-card--skeleton" aria-hidden="true">
-                <div class="resource-skeleton__body">
-                  <span class="acl-skeleton resource-skeleton__title" />
-                  <span class="acl-skeleton resource-skeleton__author" />
-                  <span class="acl-skeleton resource-skeleton__line" />
-                  <span class="acl-skeleton resource-skeleton__line" />
-                  <span class="acl-skeleton resource-skeleton__line is-short" />
-                  <div class="resource-skeleton__tags">
-                    <span class="acl-skeleton" />
-                    <span class="acl-skeleton" />
-                    <span class="acl-skeleton" />
+              <span class="resource-skeleton__cover" />
+            </article>
+          </div>
+          <div v-else-if="bedrockResourceItems.length === 0 && !bedrockResourceLoading" class="resource-state">
+            <AclIcon name="search_24_regular" :size="20" />
+            <strong>{{ bedrockResourceQuery ? `没有找到相关基岩版${bedrockResourceSectionLabel}` : `暂无基岩版${bedrockResourceSectionLabel}` }}</strong>
+            <button v-if="bedrockResourceError" class="bedrock-market__retry" type="button" @click="loadBedrockResources(bedrockResourcePage)">重试</button>
+          </div>
+          <template v-else>
+            <div class="resource-grid acl-fade-in" :class="{ 'is-loading': bedrockResourceLoading }">
+              <article
+                v-for="item in bedrockResourceItems"
+                :key="item.id"
+                class="resource-card"
+                role="button"
+                tabindex="0"
+                @click="openBedrockDetail(item)"
+                @keydown.enter.prevent="openBedrockDetail(item)"
+                @keydown.space.prevent="openBedrockDetail(item)"
+              >
+                <div class="resource-card__body">
+                  <div class="resource-card__title">
+                    <strong :title="item.title">{{ item.title }}</strong>
+                    <span>{{ item.author || '未知作者' }}{{ formatResourceDate(item.dateModified) ? ` ${formatResourceDate(item.dateModified)}` : '' }}</span>
                   </div>
-                  <div class="resource-skeleton__foot">
-                    <span class="acl-skeleton resource-skeleton__stats" />
-                    <span class="acl-skeleton resource-skeleton__button" />
+                  <p class="resource-card__desc">{{ item.description || '暂无描述' }}</p>
+                  <div class="resource-tags">
+                    <span v-for="tag in bedrockTagList(item)" :key="tag">{{ tag }}</span>
+                  </div>
+                  <div class="resource-card__foot">
+                    <div class="resource-card__stats">
+                      <span class="resource-stat resource-stat--primary" :title="`下载量 ${item.downloads}`">
+                        <AclIcon name="arrow_download_24_regular" :size="13" />
+                        <b>{{ formatCount(item.downloads) }}</b>
+                      </span>
+                      <span class="resource-stat" :title="`点赞 ${item.likes}`">
+                        <AclIcon name="person_24_regular" :size="13" />
+                        <span>{{ formatCount(item.likes) }}</span>
+                      </span>
+                    </div>
+                    <button class="resource-install-button" type="button" :disabled="Boolean(bedrockResourceInstallingId)" @click.stop="openBedrockDetail(item)">
+                      <AclIcon name="arrow_download_24_regular" :size="13" />
+                      <span>{{ isBedrockResourceInstalled(item) ? '已安装' : '下载' }}</span>
+                    </button>
                   </div>
                 </div>
-                <span class="resource-skeleton__cover" />
+                <div class="resource-card__cover">
+                  <span class="resource-card__cover-fallback">
+                    <AclIcon v-if="!bedrockCoverSrc(item) || brokenBedrockCovers[item.id]" name="puzzle_piece_24_regular" :size="36" />
+                  </span>
+                  <img
+                    v-if="bedrockCoverSrc(item) && !brokenBedrockCovers[item.id]"
+                    :src="bedrockCoverSrc(item)"
+                    alt=""
+                    loading="lazy"
+                    decoding="async"
+                    referrerpolicy="no-referrer"
+                    draggable="false"
+                    @load="revealImage"
+                    @error="markBedrockCoverBroken(item)"
+                  />
+                </div>
               </article>
             </div>
-            <div v-else-if="bedrockResourceItems.length === 0" class="resource-state">
-              <AclIcon name="search_24_regular" :size="20" />
-              <strong>{{ bedrockResourceError ? '资源加载失败' : (bedrockResourceQuery ? '没有找到相关资源' : '暂无资源') }}</strong>
-              <button
-                v-if="!bedrockResourceQuery && !bedrockResourceError"
-                type="button"
-                class="bedrock-market__retry"
-                data-bedrock-empty-retry
-                @click="loadBedrockResources(bedrockResourcePage)"
-              >
-                重新加载
-              </button>
+            <div class="resource-pager">
+              <span>共 {{ bedrockResourceTotal }} 项</span>
+              <PagerBar :page="bedrockResourcePage" :pages="bedrockResourcePages" :disabled="bedrockResourceLoading" @update:page="goBedrockResourcePage" />
             </div>
-            <template v-else>
-              <div class="resource-grid acl-fade-in" :class="{ 'is-loading': bedrockResourceLoading }">
-                <article
-                  v-for="item in bedrockResourceItems"
-                  :key="item.id"
-                  class="resource-card"
-                  role="button"
-                  tabindex="0"
-                  @click="openBedrockDetail(item)"
-                  @keydown.enter.prevent="openBedrockDetail(item)"
-                  @keydown.space.prevent="openBedrockDetail(item)"
-                >
-                  <div class="resource-card__body">
-                    <div class="resource-card__title">
-                      <strong :title="item.title">{{ item.title }}</strong>
-                      <span>{{ item.author || '未知作者' }}{{ item.dateCreated ? ` ${formatResourceDate(item.dateCreated)}` : '' }}</span>
-                    </div>
-                    <p class="resource-card__desc">{{ item.description || '基岩版附加包资源' }}</p>
-                    <div class="resource-tags">
-                      <span>{{ item.categoryLabel || bedrockResourceSectionLabel }}</span>
-                      <span v-for="tag in bedrockTagList(item)" :key="tag">{{ tag }}</span>
-                      <span v-if="item.likes > 0">好评 {{ formatCount(item.likes) }}</span>
-                    </div>
-                    <div class="resource-card__foot">
-                      <div class="resource-card__stats">
-                        <span class="resource-stat resource-stat--primary" :title="`浏览量 ${item.downloads}`">
-                          <AclIcon name="arrow_download_24_regular" :size="13" />
-                          <b>{{ formatCount(item.downloads) }}</b>
-                        </span>
-                        <span class="resource-stat" :title="`评论 ${item.follows}`">
-                          <AclIcon name="person_24_regular" :size="13" />
-                          <span>{{ formatCount(item.follows) }}</span>
-                        </span>
-                      </div>
-                      <button
-                        class="resource-install-button"
-                        type="button"
-                        :disabled="Boolean(bedrockResourceInstallingId)"
-                        @click.stop="openBedrockDetail(item)"
-                      >
-                        <AclIcon name="arrow_download_24_regular" :size="13" />
-                        <span>下载</span>
-                      </button>
-                    </div>
-                  </div>
-                  <div class="resource-card__cover">
-                    <span class="resource-card__cover-fallback">
-                      <template v-if="!bedrockCoverSrc(item) || brokenBedrockCovers[item.id]">
-                        <AclIcon name="puzzle_piece_24_regular" :size="36" />
-                      </template>
-                    </span>
-                    <img
-                      v-if="bedrockCoverSrc(item) && !brokenBedrockCovers[item.id]"
-                      :src="bedrockCoverSrc(item)"
-                      alt=""
-                      loading="lazy"
-                      decoding="async"
-                      referrerpolicy="no-referrer"
-                      draggable="false"
-                      @load="revealImage"
-                      @error="markBedrockCoverBroken(item)"
-                    />
-                  </div>
-                </article>
-              </div>
-              <div class="resource-pager">
-                <span>第 {{ bedrockResourcePage }} / {{ bedrockResourcePages }} 页</span>
-                <PagerBar :page="bedrockResourcePage" :pages="bedrockResourcePages" :disabled="bedrockResourceLoading" @update:page="goBedrockResourcePage" />
-              </div>
-            </template>
+          </template>
+        </template>
+      </div>
 
-        </section>
-      </template>
-
-      <template v-else-if="bedrockSection === 'library'">
-        <section class="bedrock-library">
-          <header class="library-toolbar">
-            <div class="library-toolbar__lead">
-              <div class="library-version">
-                <div class="library-version__trigger bedrock-library-summary">
-                  <AclIcon name="library_24_regular" :size="20" />
-                  <span class="library-version__copy">
-                    <small>已安装资源</small>
-                    <strong>{{ bedrockLibraryPacks.length }} 个资源包</strong>
-                  </span>
-                </div>
-              </div>
-              <div class="library-filters" role="tablist" aria-label="资源类型">
-                <button
-                  v-for="item in [{ id: 'all', label: '全部' }, { id: 'resource', label: '资源包' }, { id: 'behavior', label: '行为包' }, { id: 'skin', label: '皮肤包' }]"
-                  :key="item.id"
-                  class="library-filter"
-                  :class="{ 'is-active': bedrockLibraryFilter === item.id }"
-                  type="button"
-                  role="tab"
-                  :aria-selected="bedrockLibraryFilter === item.id"
-                  @click="bedrockLibraryFilter = item.id as 'all' | 'resource' | 'behavior' | 'skin'"
-                >
-                  {{ item.label }}
-                  <span>{{ bedrockLibraryCounts[item.id as 'all' | 'resource' | 'behavior' | 'skin'] }}</span>
-                </button>
-              </div>
-            </div>
-            <div class="library-toolbar__actions">
-              <button class="refresh-button import-resource-button" type="button" :disabled="bedrockLibraryImporting" @click="importBedrockResources">
-                <AclIcon name="folder_24_regular" :size="13" />
-                <span>{{ bedrockLibraryImporting ? '导入中' : '导入资源' }}</span>
-              </button>
-              <button class="refresh-button" type="button" :disabled="bedrockAddonsRefreshing" @click="refreshBedrockAddons">
-                <AclIcon name="arrow_clockwise_20_regular" :size="13" />
-                <span>{{ bedrockAddonsRefreshing ? '读取中' : '刷新' }}</span>
-              </button>
-            </div>
-          </header>
-
-          <div v-if="bedrockAddonError || bedrockAddonLoadError" class="catalog-message catalog-message--error" role="alert">
-            <AclIcon name="info_16_regular" :size="16" />
-            <span>{{ bedrockAddonError || bedrockAddonLoadError }}</span>
-            <button type="button" @click="refreshBedrockAddons">重试</button>
-          </div>
-          <div v-else-if="bedrockAddonLoading && bedrockLibraryPacks.length === 0" class="library-list" aria-busy="true" aria-label="正在读取已安装资源">
-            <article v-for="index in 4" :key="index" class="library-row library-row--skeleton" aria-hidden="true">
-              <span class="acl-skeleton library-skeleton__icon" />
-              <div class="library-row__copy">
-                <span class="acl-skeleton library-skeleton__title" />
-                <span class="acl-skeleton library-skeleton__line" />
-              </div>
-            </article>
-          </div>
-          <div v-else-if="filteredBedrockLibrary.length === 0" class="resource-state">
-            <AclIcon name="library_24_regular" :size="20" />
-            <strong>{{ bedrockLibraryFilter === 'all' ? '还没有已安装的基岩版资源' : `还没有已安装的${bedrockPackKindLabel(bedrockLibraryFilter)}` }}</strong>
-          </div>
-          <div v-else class="library-list acl-fade-in">
-            <article
-              v-for="pack in filteredBedrockLibrary"
-              :key="`${pack.kind}:${pack.folder}`"
-              class="library-row"
-              data-bedrock-library-row
-            >
-              <span class="library-row__icon">
-                <AclIcon :name="pack.kind === 'resource' ? 'color_24_regular' : pack.kind === 'behavior' ? 'puzzle_piece_24_regular' : 'person_24_regular'" :size="18" />
-                <img v-if="pack.icon" :src="pack.icon" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" draggable="false" @load="revealImage" @error="hideBrokenIcon" />
-              </span>
-              <div class="library-row__copy">
-                <strong>{{ pack.name || pack.folder }}</strong>
-                <span>{{ pack.folder }}</span>
-                <small>{{ bedrockLibraryPackMeta(pack) }}</small>
-              </div>
-              <div class="library-row__actions">
-                <template v-if="pendingBedrockLibraryDelete === `${pack.kind}:${pack.folder}`">
-                  <button
-                    class="library-action library-action--danger"
-                    type="button"
-                    :disabled="bedrockLibraryBusy === `${pack.kind}:${pack.folder}`"
-                    @click="removeBedrockLibraryPack(pack)"
-                  >
-                    {{ bedrockLibraryBusy === `${pack.kind}:${pack.folder}` ? '删除中' : '确认删除' }}
-                  </button>
-                  <button class="library-action" type="button" @click="pendingBedrockLibraryDelete = ''">取消</button>
-                </template>
-                <button v-else class="library-action" type="button" @click="pendingBedrockLibraryDelete = `${pack.kind}:${pack.folder}`">删除</button>
-              </div>
-            </article>
-          </div>
-        </section>
-      </template>
-
-      <template v-else>
-        <section class="bedrock-addons bedrock-loaders">
-          <header class="bedrock-addons__head">
+      <div v-else-if="bedrockSection === 'library'" class="bedrock-library">
+        <section class="bedrock-addons">
+          <div class="bedrock-addons__head">
             <div>
-              <h2>加载器与运行组件</h2>
-              <p>基岩版 PC 版由官方运行时直接启动，兼容层用于跨平台运行与版本适配。</p>
+              <h2>已安装的基岩版资源</h2>
+              <p>管理资源包、行为包与皮肤包</p>
             </div>
-          </header>
-          <ul class="bedrock-loader-list">
-            <li>
-              <div class="bedrock-loader__copy">
-                <strong>{{ compatibility?.runtime.name || '基岩版兼容层' }}</strong>
-                <span>版本 {{ bedrockVersionText }} · {{ bedrockStatusText }}</span>
-                <small v-if="compatibility?.installPath">{{ compatibility.installPath }}</small>
+            <div class="bedrock-addons__folders">
+              <button type="button" @click="openBedrockFolder('resource')">资源包目录</button>
+              <button type="button" @click="openBedrockFolder('behavior')">行为包目录</button>
+              <button type="button" @click="openBedrockFolder('skin')">皮肤包目录</button>
+              <button type="button" :disabled="bedrockAddonsRefreshing || bedrockAddonLoading" @click="refreshBedrockAddons">
+                {{ bedrockAddonsRefreshing || bedrockAddonLoading ? '读取中' : '刷新列表' }}
+              </button>
+            </div>
+          </div>
+          <div class="bedrock-addon__import">
+            <button type="button" :disabled="bedrockLibraryImporting" @click="importBedrockResources">
+              <AclIcon name="add_20_regular" :size="14" />
+              <span>{{ bedrockLibraryImporting ? '导入中' : '导入本地资源（.mcpack / .mcaddon / .zip）' }}</span>
+            </button>
+          </div>
+          <p v-if="bedrockAddonNotice || bedrockAddonError || pendingBedrockLibraryDelete" class="bedrock-addon__message" :class="{ 'is-error': Boolean(bedrockAddonError) }">
+            {{ bedrockAddonError || bedrockAddonNotice || '再次点击删除按钮确认移除该资源包' }}
+          </p>
+          <nav class="bedrock-subnav" aria-label="资源类型筛选" style="margin-top: 12px">
+            <button type="button" :class="{ 'is-active': bedrockLibraryFilter === 'all' }" @click="bedrockLibraryFilter = 'all'">全部 {{ bedrockLibraryCounts.all }}</button>
+            <button type="button" :class="{ 'is-active': bedrockLibraryFilter === 'resource' }" @click="bedrockLibraryFilter = 'resource'">资源包 {{ bedrockLibraryCounts.resource }}</button>
+            <button type="button" :class="{ 'is-active': bedrockLibraryFilter === 'behavior' }" @click="bedrockLibraryFilter = 'behavior'">行为包 {{ bedrockLibraryCounts.behavior }}</button>
+            <button type="button" :class="{ 'is-active': bedrockLibraryFilter === 'skin' }" @click="bedrockLibraryFilter = 'skin'">皮肤包 {{ bedrockLibraryCounts.skin }}</button>
+          </nav>
+          <div v-if="bedrockAddonLoading && bedrockLibraryPacks.length === 0" class="bedrock-addons__empty">
+            <strong>正在读取已安装资源</strong>
+          </div>
+          <div v-else-if="filteredBedrockLibrary.length === 0" class="bedrock-addons__empty">
+            <strong>还没有已安装的基岩版资源</strong>
+            <span>可以从上方市场下载，或导入本地 .mcpack / .mcaddon 文件</span>
+          </div>
+          <ul v-else class="bedrock-pack-grid">
+            <li v-for="pack in filteredBedrockLibrary" :key="`${pack.kind}:${pack.folder}`" class="bedrock-pack">
+              <span class="bedrock-pack__icon">
+                <img v-if="pack.icon" :src="pack.icon" alt="" loading="lazy" decoding="async" draggable="false" />
+                <AclIcon v-else name="puzzle_piece_24_regular" :size="20" />
+              </span>
+              <div class="bedrock-pack__copy">
+                <strong :title="pack.name">{{ pack.name }}</strong>
+                <p :title="pack.description">{{ pack.description || '无描述' }}</p>
+                <span>{{ bedrockLibraryPackMeta(pack) }}</span>
               </div>
-              <div class="bedrock-loader__actions">
-                <button type="button" :disabled="bedrockAddonBusy" @click="openBedrockRuntimeInstall">
-                  {{ compatibility?.ready ? '更新组件' : '安装组件' }}
-                </button>
-                <button v-if="bedrockReady" type="button" @click="removeBedrockRuntimeFromSection">卸载</button>
-              </div>
-            </li>
-            <li>
-              <div class="bedrock-loader__copy">
-                <strong>GDK Links</strong>
-                <span>基岩版官方版本索引，用于读取正式版与预览版清单</span>
-              </div>
-              <div class="bedrock-loader__actions">
-                <button type="button" @click="client.openExternalUrl('https://github.com/MinecraftBedrockArchiver/GdkLinks')">查看来源</button>
-              </div>
-            </li>
-            <li>
-              <div class="bedrock-loader__copy">
-                <strong>mcappx</strong>
-                <span>基岩版安装包元数据与校验信息</span>
-              </div>
-              <div class="bedrock-loader__actions">
-                <button type="button" @click="client.openExternalUrl('https://mcappx.com')">查看来源</button>
-              </div>
+              <button
+                class="bedrock-pack__remove"
+                type="button"
+                :disabled="bedrockLibraryBusy === `${pack.kind}:${pack.folder}`"
+                :title="pendingBedrockLibraryDelete === `${pack.kind}:${pack.folder}` ? '再次点击确认删除' : '删除'"
+                @click="pendingBedrockLibraryDelete === `${pack.kind}:${pack.folder}` ? removeBedrockLibraryPack(pack) : (pendingBedrockLibraryDelete = `${pack.kind}:${pack.folder}`)"
+              >
+                <AclIcon :name="pendingBedrockLibraryDelete === `${pack.kind}:${pack.folder}` ? 'checkmark_16_regular' : 'dismiss_16_regular'" :size="14" />
+              </button>
             </li>
           </ul>
-          <p v-if="bedrockAddonError || bedrockAddonNotice" class="bedrock-addon__message" :class="{ 'is-error': bedrockAddonError }" role="status">{{ bedrockAddonError || bedrockAddonNotice }}</p>
         </section>
-      </template>
+      </div>
+
+      <div v-else-if="bedrockSection === 'loaders'" class="bedrock-addons">
+        <div class="bedrock-addons__head">
+          <div>
+            <h2>兼容层与运行组件</h2>
+            <p>查看基岩版运行环境、下载源与常用资源站点</p>
+          </div>
+          <div class="bedrock-addons__folders">
+            <button type="button" :disabled="bedrockAddonBusy" @click="openBedrockRuntimeInstall">{{ bedrockAddonBusy ? '处理中' : '安装/修复兼容层' }}</button>
+            <button v-if="bedrockReady" type="button" @click="openUninstallDialog">卸载兼容层</button>
+          </div>
+        </div>
+        <p v-if="bedrockAddonNotice || bedrockAddonError" class="bedrock-addon__message" :class="{ 'is-error': Boolean(bedrockAddonError) }">
+          {{ bedrockAddonError || bedrockAddonNotice }}
+        </p>
+        <ul class="bedrock-loader-list">
+          <li>
+            <div class="bedrock-loader__copy">
+              <strong>{{ compatibility?.runtime.name || '基岩版兼容层' }}</strong>
+              <span>{{ bedrockStatusText }} · {{ bedrockVersionText }}</span>
+              <small :title="compatibility?.installPath || compatibility?.runtime.source || ''">
+                {{ compatibility?.installPath || compatibility?.runtime.source || (bedrockCompatPlatform ? '尚未安装' : '当前平台无需额外兼容层') }}
+              </small>
+            </div>
+            <div class="bedrock-loader__actions">
+              <button type="button" :disabled="bedrockActionDisabled || bedrockAddonBusy || !bedrockCompatPlatform" @click="handleBedrockAction">{{ bedrockActionLabel }}</button>
+              <button v-if="bedrockReady" type="button" @click="openUninstallDialog">卸载</button>
+            </div>
+          </li>
+          <li v-for="site in bedrockResourceSites" :key="site.url">
+            <div class="bedrock-loader__copy">
+              <strong>{{ site.name }}</strong>
+              <span>{{ site.note }}</span>
+              <small>{{ site.url }}</small>
+            </div>
+            <div class="bedrock-loader__actions">
+              <button type="button" @click="openBedrockResourceSite(site.url)">打开网站</button>
+            </div>
+          </li>
+        </ul>
+      </div>
+
+      <div v-if="bedrockDetailItem" class="bedrock-detail-modal" role="dialog" aria-modal="true" :aria-label="bedrockDetailItem.title" @click.self="closeBedrockDetail">
+        <section class="bedrock-detail-dialog">
+          <button class="bedrock-detail-close" type="button" aria-label="关闭" @click="closeBedrockDetail">
+            <AclIcon name="dismiss_16_regular" :size="15" />
+          </button>
+          <header class="bedrock-detail-hero">
+            <div class="bedrock-detail-cover">
+              <img
+                v-if="bedrockCoverSrc(bedrockDetailItem)"
+                :src="bedrockCoverSrc(bedrockDetailItem)"
+                alt=""
+                draggable="false"
+              />
+              <AclIcon v-else name="puzzle_piece_24_regular" :size="42" />
+            </div>
+            <div class="bedrock-detail-heading">
+              <span class="bedrock-detail-chip">{{ bedrockDetailItem.categoryLabel || bedrockResourceSectionLabels[bedrockDetailItem.category] || bedrockResourceSectionLabel }}</span>
+              <h2>{{ bedrockDetailItem.title }}</h2>
+              <p>{{ bedrockDetailItem.author || '未知作者' }}{{ formatResourceDate(bedrockDetailItem.dateModified) ? ` · ${formatResourceDate(bedrockDetailItem.dateModified)}` : '' }} · 下载 {{ formatCount(bedrockDetailItem.downloads) }}</p>
+            </div>
+          </header>
+          <div class="bedrock-detail-body">
+            <section class="bedrock-detail-section">
+              <h3>资源介绍</h3>
+              <p>{{ bedrockDetailItem.description || '暂无描述' }}</p>
+            </section>
+            <section v-if="bedrockTagList(bedrockDetailItem).length" class="bedrock-detail-section">
+              <h3>标签</h3>
+              <div class="bedrock-detail-versions">
+                <span v-for="tag in bedrockTagList(bedrockDetailItem)" :key="tag">{{ tag }}</span>
+              </div>
+            </section>
+            <section v-if="(bedrockDetailItem.versions?.length ?? 0) > 0" class="bedrock-detail-section">
+              <h3>支持版本</h3>
+              <div class="bedrock-detail-versions">
+                <span v-for="version in bedrockDetailItem.versions" :key="version">{{ version }}</span>
+              </div>
+            </section>
+            <section class="bedrock-detail-section">
+              <h3>下载方式</h3>
+              <div v-if="bedrockDetailLoading" class="bedrock-detail-empty">
+                <span class="resource-state__spinner" aria-hidden="true" />
+                <span>正在读取可用下载地址</span>
+              </div>
+              <div v-else-if="bedrockDetailDownloads.length === 0" class="bedrock-detail-empty">
+                <span>暂无可用的启动器内下载</span>
+              </div>
+              <div v-else class="bedrock-detail-downloads">
+                <button
+                  v-for="(download, index) in bedrockDetailDownloads"
+                  :key="`${download.href}-${index}`"
+                  class="bedrock-detail-download"
+                  :class="{ 'is-selected': index === bedrockDetailDownloadIndex }"
+                  type="button"
+                  @click="selectBedrockDetailDownload(index)"
+                >
+                  <span class="bedrock-detail-download__copy">
+                    <strong>{{ download.label || '下载' }}</strong>
+                    <small>{{ download.meta || (download.internal ? '启动器内下载并安装' : '外部链接') }}</small>
+                  </span>
+                  <AclIcon v-if="index === bedrockDetailDownloadIndex" name="checkmark_16_regular" :size="14" />
+                </button>
+              </div>
+              <p v-if="bedrockResourceError" class="bedrock-addon__message is-error">{{ bedrockResourceError }}</p>
+              <p v-else-if="bedrockResourceNotice" class="bedrock-addon__message">{{ bedrockResourceNotice }}</p>
+            </section>
+          </div>
+          <footer class="bedrock-detail-footer">
+            <button class="bedrock-detail-cancel" type="button" :disabled="Boolean(bedrockResourceInstallingId)" @click="closeBedrockDetail">关闭</button>
+            <button
+              class="bedrock-detail-install"
+              type="button"
+              :disabled="bedrockDetailLoading || Boolean(bedrockResourceInstallingId) || !bedrockDetailDownload || !bedrockDetailDownload.internal || bedrockInstalledCount === 0"
+              @click="installSelectedBedrockDetail"
+            >
+              <AclIcon name="arrow_download_24_regular" :size="14" />
+              <span>{{ bedrockDetailPrimaryLabel }}</span>
+            </button>
+          </footer>
+        </section>
+      </div>
 
       <CompatibilityInstallDialog
         :open="compatDialogOpen"
@@ -3838,115 +3880,6 @@ function revealImage(event: Event): void {
       </template>
     </AclDialog>
 
-    <Teleport to="body">
-      <div v-if="bedrockDetailItem" class="bedrock-detail-modal" role="presentation" @click.self="closeBedrockDetail">
-        <section class="bedrock-detail-dialog" role="dialog" aria-modal="true" :aria-label="bedrockDetailItem.title">
-          <button type="button" class="bedrock-detail-close" aria-label="关闭" :disabled="Boolean(bedrockResourceInstallingId)" @click="closeBedrockDetail">
-            <AclIcon name="dismiss_16_regular" :size="16" />
-          </button>
-          <div class="bedrock-detail-hero">
-            <div class="bedrock-detail-cover">
-              <span class="resource-card__cover-fallback">
-                <AclIcon v-if="!bedrockCoverSrc(bedrockDetailItem) || brokenBedrockCovers[bedrockDetailItem.id]" name="puzzle_piece_24_regular" :size="42" />
-              </span>
-              <img
-                v-if="bedrockCoverSrc(bedrockDetailItem) && !brokenBedrockCovers[bedrockDetailItem.id]"
-                :src="bedrockCoverSrc(bedrockDetailItem)"
-                alt=""
-                referrerpolicy="no-referrer"
-                draggable="false"
-                @error="markBedrockCoverBroken(bedrockDetailItem)"
-              />
-            </div>
-            <div class="bedrock-detail-heading">
-              <span class="bedrock-detail-chip">{{ bedrockDetailItem.categoryLabel || bedrockResourceSectionLabel }}</span>
-              <h2>{{ bedrockDetailItem.title }}</h2>
-              <p>{{ bedrockDetailItem.author || '未知作者' }}<template v-if="bedrockDetailItem.dateCreated"> · {{ formatResourceDate(bedrockDetailItem.dateCreated) }}</template></p>
-              <div class="resource-tags">
-                <span v-for="tag in (bedrockDetailItem.tags ?? []).slice(0, 8)" :key="tag">{{ tag }}</span>
-                <span v-if="bedrockDetailItem.likes > 0">好评 {{ formatCount(bedrockDetailItem.likes) }}</span>
-                <span>{{ formatCount(bedrockDetailItem.downloads) }} 浏览</span>
-              </div>
-            </div>
-          </div>
-          <div class="bedrock-detail-body">
-            <section class="bedrock-detail-section">
-              <h3>介绍</h3>
-              <p>{{ bedrockDetailItem.description || '暂无介绍' }}</p>
-            </section>
-            <section v-if="(bedrockDetailItem.versions ?? []).length > 0" class="bedrock-detail-section">
-              <h3>支持版本</h3>
-              <div class="bedrock-detail-versions">
-                <span v-for="version in (bedrockDetailItem.versions ?? []).slice(0, 24)" :key="version">{{ version }}</span>
-              </div>
-            </section>
-            <section class="bedrock-detail-section">
-              <h3>选择版本</h3>
-              <div v-if="bedrockDetailLoading" class="bedrock-detail-empty bedrock-detail-loading" role="status" data-bedrock-detail-loading>
-                <span class="resource-state__spinner" aria-hidden="true" />
-                <span>正在读取下载版本</span>
-              </div>
-              <div v-else-if="bedrockDetailDownloads.length > 0" class="bedrock-detail-downloads">
-                <button
-                  v-for="(download, index) in bedrockDetailDownloads"
-                  :key="`${download.href}-${index}`"
-                  type="button"
-                  class="bedrock-detail-download"
-                  :class="{ 'is-selected': bedrockDetailDownloadIndex === index }"
-                  :disabled="Boolean(bedrockResourceInstallingId)"
-                  @click="selectBedrockDetailDownload(index)"
-                >
-                  <span class="bedrock-detail-download__copy">
-                    <strong>{{ download.label || bedrockDetailItem.title }}</strong>
-                    <small>{{ download.meta || download.label }}</small>
-                  </span>
-                  <AclIcon v-if="bedrockDetailDownloadIndex === index" name="checkmark_16_regular" :size="14" />
-                </button>
-              </div>
-              <div v-else class="bedrock-detail-empty">该资源暂不支持启动器内下载</div>
-            </section>
-            <section class="bedrock-detail-section">
-              <h3>游戏版本</h3>
-              <div v-if="bedrockInstalledCount === 0" class="bedrock-detail-empty">当前未安装版本</div>
-              <div v-else class="bedrock-detail-versions">
-                <span v-for="version in client.versions.value.bedrock.slice(0, 8)" :key="version.id">{{ version.id }}</span>
-              </div>
-            </section>
-            <p v-if="bedrockResourceNotice" class="download-notice bedrock-market__notice" role="status">
-              <AclIcon name="checkmark_16_regular" :size="14" />
-              <span>{{ bedrockResourceNotice }}</span>
-            </p>
-            <p v-if="bedrockResourceError" class="download-notice bedrock-market__notice is-error" role="alert">
-              <AclIcon name="info_16_regular" :size="14" />
-              <span>{{ bedrockResourceError }}</span>
-            </p>
-          </div>
-          <footer class="bedrock-detail-footer">
-            <button type="button" class="bedrock-detail-cancel" :disabled="Boolean(bedrockResourceInstallingId)" @click="closeBedrockDetail">取消</button>
-            <button
-              v-if="bedrockInstalledCount === 0"
-              type="button"
-              class="bedrock-detail-install"
-              @click="goBedrockVersionsFromDialog"
-            >
-              <AclIcon name="arrow_download_24_regular" :size="14" />
-              <span>前往版本下载</span>
-            </button>
-            <button
-              v-else
-              type="button"
-              class="bedrock-detail-install"
-              :disabled="Boolean(bedrockResourceInstallingId) || bedrockDetailLoading || !bedrockDetailDownload"
-              @click="installSelectedBedrockDetail"
-            >
-              <span v-if="bedrockResourceInstallingId === bedrockDetailItem.id" class="resource-state__spinner resource-state__spinner--light" aria-hidden="true" />
-              <AclIcon v-else name="arrow_download_24_regular" :size="14" />
-              <span>{{ bedrockDetailPrimaryLabel }}</span>
-            </button>
-          </footer>
-        </section>
-      </div>
-    </Teleport>
   </section>
 </template>
 
@@ -5557,6 +5490,24 @@ function revealImage(event: Event): void {
   list-style: none;
 }
 
+.bedrock-row__title-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.bedrock-row__installed-badge {
+  flex: 0 0 auto;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, #16a34a 12%, var(--surface));
+  color: #15803d;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.6;
+}
+
 .bedrock-row {
   display: flex;
   align-items: center;
@@ -5642,8 +5593,14 @@ function revealImage(event: Event): void {
 
 .bedrock-row__progress {
   display: grid;
-  gap: 5px;
-  margin-top: 5px;
+  gap: 6px;
+  margin-top: 7px;
+  padding: 9px 10px 8px;
+  border: 1px solid color-mix(in srgb, var(--accent) 20%, var(--border));
+  border-radius: 11px;
+  background:
+    radial-gradient(120% 140% at 0% 0%, color-mix(in srgb, var(--accent) 10%, transparent), transparent 58%),
+    var(--accent-soft);
 }
 
 .bedrock-row__progress-head {
@@ -5651,15 +5608,29 @@ function revealImage(event: Event): void {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  color: var(--text-2);
-  font-size: 9.5px;
+  color: var(--text);
+  font-size: 10.5px;
   font-variant-numeric: tabular-nums;
 }
 
-.bedrock-row__progress-head > span:first-child {
+.bedrock-row__progress-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.bedrock-row__progress-label > span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.bedrock-row__progress-label .acl-icon {
+  color: var(--accent-strong);
 }
 
 .bedrock-row__progress-end {
@@ -5670,27 +5641,30 @@ function revealImage(event: Event): void {
   min-width: 0;
 }
 
-.bedrock-row__progress-end span {
+.bedrock-row__mirror {
   overflow: hidden;
-  max-width: 150px;
+  max-width: 140px;
   color: var(--text-3);
+  font-size: 9.5px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .bedrock-row__cancel {
-  height: 21px;
-  padding: 0 7px;
-  border: 1px solid var(--border);
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid color-mix(in srgb, var(--border) 82%, transparent);
   border-radius: 6px;
-  background: var(--surface);
+  background: color-mix(in srgb, var(--surface) 82%, transparent);
   color: var(--text-2);
   font-size: 9.5px;
   font-weight: 600;
+  transition: border-color 180ms ease, color 180ms ease, background-color 180ms ease;
 }
 
 .bedrock-row__cancel:hover:not(:disabled) {
-  border-color: var(--border-strong);
+  border-color: color-mix(in srgb, var(--accent) 28%, var(--border));
+  background: var(--surface);
   color: var(--text);
 }
 
@@ -5699,21 +5673,57 @@ function revealImage(event: Event): void {
 }
 
 .bedrock-row__bar {
-  height: 4px;
+  position: relative;
+  height: 6px;
   overflow: hidden;
   border-radius: 999px;
-  background: var(--surface-3);
+  background: color-mix(in srgb, var(--border) 68%, transparent);
+  box-shadow: inset 0 1px 1px color-mix(in srgb, var(--shadow) 12%, transparent);
 }
 
 .bedrock-row__bar i {
+  position: relative;
   display: block;
   width: 100%;
   height: 100%;
+  overflow: hidden;
   border-radius: inherit;
-  background: var(--accent);
+  background: linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 80%, #fff));
   transform-origin: left center;
   will-change: transform;
-  transition: transform 220ms linear;
+  transition: transform 460ms cubic-bezier(0.22, 0.8, 0.36, 1);
+}
+
+.bedrock-row__bar i::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 52%;
+  background: linear-gradient(100deg, transparent, rgba(255, 255, 255, 0.42), transparent);
+  display: none;
+  pointer-events: none;
+}
+
+.bedrock-row__bar.is-indeterminate::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 38%;
+  display: none;
+  pointer-events: none;
+}
+
+.bedrock-row__bar.is-indeterminate i {
+  opacity: 0.72;
+}
+
+.bedrock-row__progress-detail {
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 @media (max-height: 700px) {

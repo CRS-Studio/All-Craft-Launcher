@@ -149,21 +149,4 @@ TEST(AclCoreTest, DestroyNullIsSafe) {
   SUCCEED();
 }
 
-TEST(AclCoreTest, ClosedNetworkFeaturesReturnNotOpenSource) {
-  AclCore* core = acl_core_create("{}");
-  ASSERT_NE(core, nullptr);
-  auto check_closed = [core](AclResult result) {
-    auto parsed = parse_result(result, 1005);
-    EXPECT_FALSE(flag(parsed["ok"]));
-    EXPECT_EQ(text(parsed["error"]["code"]), "NOT_OPEN_SOURCE");
-    EXPECT_EQ(text(parsed["error"]["message"]), "联机服务未开源");
-  };
-  check_closed(acl_multiplayer_overview(core, "{}"));
-  check_closed(acl_lobby_overview(core, "{}"));
-  check_closed(acl_terracotta_status(core, "{}"));
-  check_closed(acl_friend_overview(core, "{}"));
-  check_closed(acl_server_prepare(core, "{}"));
-  acl_core_destroy(core);
-}
-
 }

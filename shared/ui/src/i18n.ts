@@ -27,8 +27,8 @@ const translationCaches: Record<LauncherLanguage, Map<string, string>> = {
 
 function readStoredLanguage(): LauncherLanguage {
   try {
-    
-    
+    // Older builds could leave an en_us value behind in the WebView2 profile even though the
+    // user never picked a language. Only honor the stored value after an explicit choice.
     if (window.localStorage.getItem(CHOICE_KEY) !== '1') {
       window.localStorage.removeItem(STORAGE_KEY)
       return 'zh_cn'
@@ -197,6 +197,26 @@ function translateToEnglish(source: string): string {
   if (autoRepairCount) return lead + `Auto repair ${englishCount(autoRepairCount[1], 'item', 'items')}` + trail
   const pageCount = core.match(/^第 (\d+) \/ (\d+) 页$/)
   if (pageCount) return lead + `Page ${pageCount[1]} of ${pageCount[2]}` + trail
+  const downloadPercentLabel = core.match(/^下载中 (\d+)%$/)
+  if (downloadPercentLabel) return lead + `Downloading ${downloadPercentLabel[1]}%` + trail
+  const etaHours = core.match(/^剩余约 (\d+(?:\.\d+)?) 小时$/)
+  if (etaHours) return lead + `About ${etaHours[1]} hours left` + trail
+  const etaMinutes = core.match(/^剩余 (\d+) 分 (\d+) 秒$/)
+  if (etaMinutes) return lead + `${etaMinutes[1]} min ${etaMinutes[2]} sec left` + trail
+  const etaSeconds = core.match(/^剩余 (\d+) 秒$/)
+  if (etaSeconds) return lead + `${etaSeconds[1]} sec left` + trail
+  const downloadSourceLabel = core.match(/^下载源 (.+)$/)
+  if (downloadSourceLabel) return lead + `Source: ${downloadSourceLabel[1]}` + trail
+  const extractedPrefixLabel = core.match(/^已解包 (.+)$/)
+  if (extractedPrefixLabel) return lead + `Extracted ${extractedPrefixLabel[1]}` + trail
+  const installedAndSelected = core.match(/^(.+) 已安装并选中$/)
+  if (installedAndSelected) return lead + `${installedAndSelected[1]} installed and selected` + trail
+  const installedVersion = core.match(/^(.+) 已安装$/)
+  if (installedVersion) return lead + `${installedVersion[1]} installed` + trail
+  const selectedVersion = core.match(/^已选择 (.+)$/)
+  if (selectedVersion) return lead + `Selected ${selectedVersion[1]}` + trail
+  const importedBedrock = core.match(/^已导入 (\d+) 个基岩版资源$/)
+  if (importedBedrock) return lead + `Imported ${englishCount(importedBedrock[1], 'Bedrock resource', 'Bedrock resources')}` + trail
   if (core === '搜索 Mod') return lead + 'Search Mods' + trail
   if (enMap[core]) return lead + normalizeEnglishText(enMap[core]) + trail
   core = core.replace(HAN_RUN_RE, translateRun)
@@ -436,46 +456,18 @@ async function applyLanguage(language: LauncherLanguage, runId: number): Promise
   await retranslateAll(runId)
 }
 
-function canAnimateLanguage(): boolean {
-  if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return false
-  const shell = document.querySelector<HTMLElement>('.app-shell')
-  return shell?.dataset.motion !== 'off'
-}
-
-function runCssFade(task: () => Promise<void>, runId: number): void {
-  const root = document.documentElement
-  root.classList.remove('acl-language-fading')
-  void root.offsetWidth
-  root.classList.add('acl-language-fading')
-  window.setTimeout(() => {
-    if (runId !== activeTranslationRun) return
-    void task().finally(() => {
-      if (runId !== activeTranslationRun) return
-      window.setTimeout(() => {
-        if (runId === activeTranslationRun) root.classList.remove('acl-language-fading')
-      }, 110)
-    })
-  }, 70)
-}
-
 export function setLauncherLanguage(language: LauncherLanguage): void {
   if (language === launcherLanguage.value) {
     if (pendingLanguage !== null) {
       activeTranslationRun += 1
       pendingLanguage = null
-      document.documentElement.classList.remove('acl-language-fading')
     }
     return
   }
   const runId = ++activeTranslationRun
   pendingLanguage = language
   launcherLanguage.value = language
-  const task = () => applyLanguage(language, runId)
-  if (!canAnimateLanguage()) {
-    void task()
-    return
-  }
-  runCssFade(task, runId)
+  void applyLanguage(language, runId)
 }
 
 export function installI18n(): void {
