@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "platform": "windows",
+  "source": "src/bedrock_backend_windows.cpp",
+  "bedrock": {
+    "mode": "native",
+    "native": true,
+    "requiresMicrosoftAccount": true,
+    "offlineLaunch": false,
+    "runtime": {
+      "id": "windows-native-gdk",
+      "name": "Microsoft GDK",
+      "version": "系统内置",
+      "source": "https://www.minecraft.net/store/minecraft-java-bedrock-edition",
+      "license": "Microsoft 服务条款",
+      "licenseUrl": "https://www.minecraft.net/terms",
+      "entry": "Minecraft.Windows.exe"
+    },
+    "requirements": [
+      "64 位 Windows",
+      "微软正版账号"
+    ],
+    "flow": [
+      "安装或确认原生 GDK 基岩版",
+      "登录微软正版账号",
+      "登录微软正版账号后，在启动器内选择版本并从微软官方 CDN 直链高速下载安装",
+      "启动进入游戏"
+    ],
+    "autoUpdate": {
+      "enabled": false,
+      "reason": "Windows native GDK does not download a compatibility layer"
+    },
+    "build": {
+      "script": "scripts/build-core.ps1"
+    }
+  }
+}

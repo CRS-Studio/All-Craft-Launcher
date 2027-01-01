@@ -1,0 +1,1706 @@
+{
+  "apiVersion": 1,
+  "abiVersion": 1,
+  "envelope": {
+    "success": {
+      "apiVersion": 1,
+      "ok": true,
+      "data": {},
+      "error": null
+    },
+    "failure": {
+      "apiVersion": 1,
+      "ok": false,
+      "data": null,
+      "error": {
+        "code": "ERROR_CODE",
+        "message": "Human readable message"
+      }
+    }
+  },
+  "errors": {
+    "OK": 0,
+    "INVALID_ARGUMENT": 1001,
+    "INVALID_JSON": 1002,
+    "NOT_INITIALIZED": 1003,
+    "INTERNAL_ERROR": 1004,
+    "NOT_IMPLEMENTED": 1005,
+    "CONFIG_WRITE_FAILED": 2001,
+    "DIR_CREATE_FAILED": 2002,
+    "CONFIG_INVALID": 2003,
+    "VERSION_NOT_FOUND": 3001,
+    "VERSION_NOT_SELECTED": 3002,
+    "SKIN_NOT_FOUND": 3003,
+    "MICROSOFT_ACCOUNT_REQUIRED": 4001,
+    "JAVA_NOT_FOUND": 5001,
+    "VERSION_METADATA_INVALID": 5002,
+    "LAUNCH_FAILED": 5003,
+    "NETWORK_ERROR": 6001,
+    "OAUTH_NOT_CONFIGURED": 4002,
+    "MICROSOFT_AUTH_FAILED": 4003,
+    "MICROSOFT_PROFILE_MISSING": 4004,
+    "BEDROCK_NOT_INSTALLED": 5004,
+    "DOWNLOAD_FAILED": 6002,
+    "HASH_MISMATCH": 6003,
+    "EULA_NOT_ACCEPTED": 9003,
+    "PORT_UNAVAILABLE": 9008,
+    "COMPATIBILITY_LAYER_REQUIRED": 5005,
+    "COMPATIBILITY_UNSUPPORTED": 5006,
+    "COMPATIBILITY_INSTALL_FAILED": 5007,
+    "JAVA_RUNTIME_UNAVAILABLE": 5010,
+    "FILES_INCOMPLETE": 5011
+  },
+  "events": {
+    "system.pong": {
+      "payload": {
+        "echo": "string"
+      }
+    },
+    "launch.started": {
+      "payload": {
+        "edition": "java",
+        "version": "string",
+        "pid": "number"
+      }
+    },
+    "java.runtime.progress": {
+      "payload": {
+        "major": "number",
+        "phase": "string",
+        "percent": "number",
+        "label": "string",
+        "downloadedBytes": "number",
+        "totalBytes": "number",
+        "component": "string",
+        "version": "string"
+      }
+    }
+  },
+  "methods": {
+    "system.ping": {
+      "cFunction": "acl_system_ping",
+      "request": {
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "additionalProperties": false
+      },
+      "response": {
+        "type": "object",
+        "required": [
+          "reply",
+          "echo",
+          "abiVersion"
+        ],
+        "properties": {
+          "reply": {
+            "const": "pong"
+          },
+          "echo": {
+            "type": "string"
+          },
+          "abiVersion": {
+            "const": 1
+          }
+        }
+      },
+      "events": [
+        "system.pong"
+      ]
+    },
+    "system.info": {
+      "cFunction": "acl_system_info",
+      "request": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "response": {
+        "type": "object",
+        "required": [
+          "name",
+          "core",
+          "version",
+          "abiVersion",
+          "platform",
+          "arch",
+          "root"
+        ],
+        "properties": {
+          "name": {
+            "const": "All craft launcher"
+          },
+          "core": {
+            "const": "acl_core"
+          },
+          "version": {
+            "type": "string"
+          },
+          "abiVersion": {
+            "const": 1
+          },
+          "platform": {
+            "enum": [
+              "windows",
+              "linux",
+              "macos"
+            ]
+          },
+          "arch": {
+            "type": "string"
+          },
+          "root": {
+            "type": "string"
+          }
+        }
+      },
+      "events": []
+    },
+    "app.bootstrap": {
+      "cFunction": "acl_bootstrap",
+      "request": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "response": {
+        "type": "object",
+        "required": [
+          "config",
+          "dirs",
+          "root",
+          "platform",
+          "core",
+          "version",
+          "abiVersion"
+        ],
+        "properties": {
+          "config": {
+            "$ref": "#/definitions/config"
+          },
+          "dirs": {
+            "type": "array"
+          },
+          "root": {
+            "type": "string"
+          },
+          "platform": {
+            "type": "string"
+          },
+          "arch": {
+            "type": "string"
+          },
+          "core": {
+            "const": "acl_core"
+          },
+          "version": {
+            "type": "string"
+          },
+          "abiVersion": {
+            "const": 1
+          }
+        }
+      },
+      "events": []
+    },
+    "dirs.ensure": {
+      "cFunction": "acl_dirs_ensure",
+      "request": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "response": {
+        "type": "object",
+        "required": [
+          "root",
+          "dirs"
+        ]
+      },
+      "events": []
+    },
+    "config.get": {
+      "cFunction": "acl_config_get",
+      "request": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "response": {
+        "type": "object",
+        "required": [
+          "config"
+        ]
+      },
+      "events": []
+    },
+    "config.update": {
+      "cFunction": "acl_config_update",
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "edition": {
+            "enum": [
+              "java",
+              "bedrock"
+            ]
+          },
+          "memoryMb": {
+            "type": "integer",
+            "minimum": 512,
+            "maximum": 65536
+          },
+          "memoryAuto": {
+            "type": "boolean"
+          },
+          "javaPath": {
+            "type": "string",
+            "maxLength": 1024
+          },
+          "jvmArgs": {
+            "type": "string",
+            "maxLength": 512
+          },
+          "showSnapshots": {
+            "type": "boolean"
+          },
+          "minimizeOnLaunch": {
+            "type": "boolean"
+          },
+          "oauthClientId": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "theme": {
+            "enum": [
+              "white",
+              "red",
+              "amber",
+              "ink",
+              "green",
+              "violet",
+              "sky"
+            ]
+          },
+          "backgroundImage": {
+            "type": "string",
+            "maxLength": 2097152
+          },
+          "iconTheme": {
+            "enum": [
+              "fluent",
+              "color"
+            ]
+          },
+          "windowMode": {
+            "enum": [
+              "default",
+              "custom",
+              "fullscreen"
+            ]
+          },
+          "windowWidth": {
+            "type": "integer",
+            "minimum": 320,
+            "maximum": 7680
+          },
+          "windowHeight": {
+            "type": "integer",
+            "minimum": 240,
+            "maximum": 4320
+          },
+          "verifyBeforeLaunch": {
+            "type": "boolean"
+          },
+          "showAprilFools": {
+            "type": "boolean"
+          },
+          "showLegacyVersions": {
+            "type": "boolean"
+          },
+          "autoSelectAfterInstall": {
+            "type": "boolean"
+          },
+          "downloadConcurrency": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 32
+          },
+          "animationsEnabled": {
+            "type": "boolean"
+          },
+          "transparencyEnabled": {
+            "type": "boolean"
+          },
+          "updateChannel": {
+            "enum": [
+              "stable",
+              "beta"
+            ]
+          },
+          "autoCheckUpdates": {
+            "type": "boolean"
+          },
+          "backupRetention": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "required": [
+          "config"
+        ]
+      },
+      "events": []
+    },
+    "skins.list": {
+      "cFunction": "acl_skins_list",
+      "request": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "response": {
+        "type": "object",
+        "required": [
+          "skins",
+          "selected"
+        ]
+      },
+      "events": []
+    },
+    "skin.select": {
+      "cFunction": "acl_skin_select",
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "required": [
+          "config",
+          "skin"
+        ]
+      },
+      "events": []
+    },
+    "versions.list": {
+      "cFunction": "acl_versions_list",
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "edition"
+        ],
+        "properties": {
+          "edition": {
+            "enum": [
+              "java",
+              "bedrock"
+            ]
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "required": [
+          "edition",
+          "versions",
+          "selected"
+        ]
+      },
+      "events": []
+    },
+    "version.select": {
+      "cFunction": "acl_version_select",
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "edition",
+          "id"
+        ],
+        "properties": {
+          "edition": {
+            "enum": [
+              "java",
+              "bedrock"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "maxLength": 128
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "required": [
+          "edition",
+          "id",
+          "config"
+        ]
+      },
+      "events": []
+    },
+    "catalog.java": {
+      "cFunction": "acl_catalog_java",
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "refresh": {
+            "type": "boolean"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "required": [
+          "latest",
+          "versions",
+          "source"
+        ]
+      },
+      "events": []
+    },
+    "accounts.status": {
+      "cFunction": "acl_accounts_status",
+      "request": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "response": {
+        "type": "object",
+        "required": [
+          "microsoft",
+          "official",
+          "offline"
+        ]
+      },
+      "events": []
+    },
+    "account.beginAuthorization": {
+      "cFunction": "acl_account_begin_authorization",
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "redirectUri"
+        ],
+        "properties": {
+          "redirectUri": {
+            "type": "string",
+            "maxLength": 512
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "required": [
+          "authUrl",
+          "redirectUri",
+          "expiresIn"
+        ]
+      },
+      "events": []
+    },
+    "account.completeAuthorization": {
+      "cFunction": "acl_account_complete_authorization",
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "code",
+          "state"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "maxLength": 4096
+          },
+          "state": {
+            "type": "string",
+            "maxLength": 512
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "required": [
+          "status"
+        ]
+      },
+      "events": []
+    },
+    "account.beginMicrosoft": {
+      "cFunction": "acl_account_begin_microsoft",
+      "request": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "response": {
+        "type": "object"
+      },
+      "events": []
+    },
+    "launch.prepare": {
+      "cFunction": "acl_launch_prepare",
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "edition"
+        ],
+        "properties": {
+          "edition": {
+            "enum": [
+              "java",
+              "bedrock"
+            ]
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "required": [
+          "edition",
+          "version",
+          "ready",
+          "launchable",
+          "requiresMicrosoftAccount"
+        ],
+        "properties": {
+          "javaReady": {
+            "type": "boolean"
+          },
+          "javaMajor": {
+            "type": "integer"
+          },
+          "requiredJavaMajor": {
+            "type": "integer"
+          },
+          "javaSource": {
+            "type": "string"
+          },
+          "javaDownloaded": {
+            "type": "boolean"
+          },
+          "memoryMb": {
+            "type": "integer"
+          },
+          "memoryAuto": {
+            "type": "boolean"
+          }
+        }
+      },
+      "events": []
+    },
+    "java.prepare": {
+      "cFunction": "acl_java_prepare",
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "username": {
+            "type": "string",
+            "maxLength": 32
+          },
+          "quickPlayMultiplayer": {
+            "type": "string",
+            "maxLength": 64
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "required": [
+          "executable",
+          "args",
+          "workingDirectory",
+          "version",
+          "memoryMb",
+          "classpath"
+        ],
+        "properties": {
+          "memoryAuto": {
+            "type": "boolean"
+          },
+          "javaMajor": {
+            "type": "integer"
+          },
+          "requiredJavaMajor": {
+            "type": "integer"
+          },
+          "javaSource": {
+            "type": "string"
+          },
+          "javaComponent": {
+            "type": "string"
+          },
+          "javaDownloaded": {
+            "type": "boolean"
+          }
+        }
+      },
+      "events": []
+    },
+    "java.launch": {
+      "cFunction": "acl_java_launch",
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "username": {
+            "type": "string",
+            "maxLength": 32
+          },
+          "quickPlayMultiplayer": {
+            "type": "string",
+            "maxLength": 64
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "required": [
+          "edition",
+          "version",
+          "pid"
+        ]
+      },
+      "events": [
+        "launch.started"
+      ]
+    },
+    "java.install": {
+      "cFunction": "acl_java_install",
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "loader": {
+            "enum": [
+              "vanilla",
+              "fabric",
+              "quilt",
+              "forge",
+              "neoforge"
+            ]
+          },
+          "loaderVersion": {
+            "type": "string"
+          },
+          "refreshLoader": {
+            "type": "boolean"
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "required": [
+          "id",
+          "edition",
+          "verified",
+          "directory",
+          "libraries",
+          "assets",
+          "downloadedBytes",
+          "clientSha1"
+        ],
+        "properties": {
+          "loader": {
+            "type": "string"
+          },
+          "loaderVersion": {
+            "type": "string"
+          },
+          "baseVersion": {
+            "type": "string"
+          }
+        }
+      },
+      "events": []
+    },
+    "version.remove": {
+      "cFunction": "acl_version_remove",
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "edition",
+          "id"
+        ],
+        "properties": {
+          "edition": {
+            "enum": [
+              "java",
+              "bedrock"
+            ]
+          },
+          "id": {
+            "type": "string"
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "required": [
+          "edition",
+          "id",
+          "removed",
+          "config"
+        ]
+      },
+      "events": []
+    },
+    "version.hash": {
+      "cFunction": "acl_version_hash",
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "edition",
+          "id"
+        ],
+        "properties": {
+          "edition": {
+            "enum": [
+              "java",
+              "bedrock"
+            ]
+          },
+          "id": {
+            "type": "string"
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "required": [
+          "edition",
+          "id",
+          "file",
+          "sha1",
+          "bytes"
+        ]
+      },
+      "events": []
+    },
+    "java.detect": {
+      "cFunction": "acl_java_detect",
+      "request": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "response": {
+        "type": "object",
+        "required": [
+          "path",
+          "available",
+          "version",
+          "major",
+          "raw"
+        ],
+        "properties": {
+          "source": {
+            "type": "string"
+          },
+          "managed": {
+            "type": "boolean"
+          }
+        }
+      },
+      "events": []
+    },
+    "account.pollMicrosoft": {
+      "cFunction": "acl_account_poll_microsoft",
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "deviceCode"
+        ],
+        "properties": {
+          "deviceCode": {
+            "type": "string",
+            "maxLength": 4096
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "required": [
+          "status"
+        ]
+      },
+      "events": []
+    },
+    "account.signout": {
+      "cFunction": "acl_account_signout",
+      "request": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "response": {
+        "type": "object",
+        "required": [
+          "microsoft",
+          "official",
+          "offline"
+        ]
+      },
+      "events": []
+    },
+    "bedrock.launch": {
+      "cFunction": "acl_bedrock_launch",
+      "request": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "response": {
+        "type": "object",
+        "required": [
+          "edition",
+          "version",
+          "pid"
+        ],
+        "properties": {
+          "edition": {
+            "const": "bedrock"
+          },
+          "version": {
+            "type": "string"
+          },
+          "pid": {
+            "type": "integer"
+          },
+          "compatibilityMode": {
+            "type": "string"
+          },
+          "requiresCompatibilityLayer": {
+            "type": "boolean"
+          },
+          "compatibilityLayer": {
+            "type": "string"
+          },
+          "wrapperPath": {
+            "type": "string"
+          }
+        }
+      },
+      "events": [
+        "launch.started"
+      ]
+    },
+    "bedrock.compatibility": {
+      "cFunction": "acl_bedrock_compatibility",
+      "request": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "response": {
+        "$ref": "#/definitions/bedrockCompatibility"
+      },
+      "events": []
+    },
+    "bedrock.runtimeInstall": {
+      "cFunction": "acl_bedrock_runtime_install",
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "force": {
+            "type": "boolean"
+          }
+        }
+      },
+      "response": {
+        "$ref": "#/definitions/bedrockCompatibility"
+      },
+      "events": []
+    },
+    "bedrock.runtimeAutoUpdate": {
+      "cFunction": "acl_bedrock_runtime_auto_update",
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "force": {
+            "type": "boolean"
+          }
+        }
+      },
+      "response": {
+        "$ref": "#/definitions/bedrockCompatibility"
+      },
+      "events": [
+        "bedrock.runtime.updated"
+      ]
+    },
+    "skin.import": {
+      "cFunction": "acl_skin_import",
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "dataUrl"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 48
+          },
+          "model": {
+            "enum": [
+              "wide",
+              "slim"
+            ]
+          },
+          "dataUrl": {
+            "type": "string",
+            "pattern": "^data:image/png;base64,"
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "required": [
+          "config",
+          "skin"
+        ],
+        "properties": {
+          "config": {
+            "$ref": "#/definitions/config"
+          },
+          "skin": {
+            "type": "object",
+            "required": [
+              "id",
+              "name",
+              "model",
+              "edition",
+              "face",
+              "official"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "model": {
+                "enum": [
+                  "wide",
+                  "slim"
+                ]
+              },
+              "edition": {
+                "enum": [
+                  "java",
+                  "bedrock"
+                ]
+              },
+              "face": {
+                "type": "string"
+              },
+              "official": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      },
+      "events": []
+    },
+    "skin.update": {
+      "cFunction": "acl_skin_update",
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "model"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 48
+          },
+          "model": {
+            "enum": [
+              "wide",
+              "slim"
+            ]
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "required": [
+          "config",
+          "skin"
+        ],
+        "properties": {
+          "config": {
+            "$ref": "#/definitions/config"
+          },
+          "skin": {
+            "type": "object",
+            "required": [
+              "id",
+              "name",
+              "model",
+              "edition",
+              "face",
+              "official"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "model": {
+                "enum": [
+                  "wide",
+                  "slim"
+                ]
+              },
+              "edition": {
+                "enum": [
+                  "java",
+                  "bedrock"
+                ]
+              },
+              "face": {
+                "type": "string"
+              },
+              "official": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      },
+      "events": []
+    },
+    "skin.remove": {
+      "cFunction": "acl_skin_remove",
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "required": [
+          "config",
+          "skins",
+          "selected"
+        ],
+        "properties": {
+          "config": {
+            "$ref": "#/definitions/config"
+          },
+          "skins": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "name",
+                "model",
+                "edition",
+                "face",
+                "official"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "model": {
+                  "enum": [
+                    "wide",
+                    "slim"
+                  ]
+                },
+                "edition": {
+                  "enum": [
+                    "java",
+                    "bedrock"
+                  ]
+                },
+                "face": {
+                  "type": "string"
+                },
+                "official": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "selected": {
+            "type": "string"
+          }
+        }
+      },
+      "events": []
+    },
+    "catalog.bedrock": {
+      "cFunction": "acl_catalog_bedrock",
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "refresh": {
+            "type": "boolean"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "required": [
+          "latest",
+          "versions",
+          "source"
+        ],
+        "properties": {
+          "latest": {
+            "type": "string"
+          },
+          "versions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "type",
+                "releaseTime",
+                "image",
+                "iconKind"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "type": {
+                  "type": "string"
+                },
+                "channel": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "releaseTime": {
+                  "type": "string"
+                },
+                "image": {
+                  "type": "string"
+                },
+                "iconKind": {
+                  "enum": [
+                    "release",
+                    "snapshot",
+                    "april_fools",
+                    "old_beta",
+                    "old_alpha",
+                    "legacy",
+                    "bedrock"
+                  ]
+                }
+              }
+            }
+          },
+          "source": {
+            "type": "string"
+          }
+        }
+      },
+      "events": []
+    },
+    "java.loaderVersions": {
+      "cFunction": "acl_java_loader_versions",
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "loader",
+          "minecraft"
+        ],
+        "properties": {
+          "loader": {
+            "enum": [
+              "fabric",
+              "quilt",
+              "forge",
+              "neoforge"
+            ]
+          },
+          "minecraft": {
+            "type": "string"
+          },
+          "refresh": {
+            "type": "boolean"
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "required": [
+          "loader",
+          "minecraft",
+          "versions",
+          "source"
+        ],
+        "properties": {
+          "loader": {
+            "type": "string"
+          },
+          "minecraft": {
+            "type": "string"
+          },
+          "versions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "version",
+                "stable"
+              ],
+              "properties": {
+                "version": {
+                  "type": "string"
+                },
+                "stable": {
+                  "type": "boolean"
+                },
+                "label": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "source": {
+            "type": "string"
+          }
+        }
+      },
+      "events": []
+    },
+    "java.ensure": {
+      "cFunction": "acl_java_ensure",
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 128
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "required": [
+          "version",
+          "major",
+          "requiredMajor",
+          "executable",
+          "source",
+          "javaVersion",
+          "component",
+          "downloaded",
+          "reused",
+          "managed"
+        ]
+      },
+      "events": [
+        "java.runtime.progress"
+      ]
+    },
+    "java.diagnose": {
+      "cFunction": "acl_java_diagnose",
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 128
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "required": [
+          "id",
+          "versionId",
+          "healthy",
+          "status",
+          "score",
+          "summary",
+          "issueCount",
+          "errorCount",
+          "warningCount",
+          "fixableCount",
+          "requiredJavaMajor",
+          "effectiveMemoryMb",
+          "memoryAuto",
+          "memoryTotalMb",
+          "memoryRecommendedMb",
+          "checks",
+          "issues"
+        ],
+        "properties": {
+          "checks": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "label",
+                "status",
+                "detail"
+              ]
+            }
+          },
+          "issues": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "code",
+                "severity",
+                "category",
+                "title",
+                "detail",
+                "suggestion",
+                "fixable",
+                "action",
+                "evidence"
+              ]
+            }
+          }
+        }
+      },
+      "events": []
+    },
+    "java.repair": {
+      "cFunction": "acl_java_repair",
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 128
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "required": [
+          "id",
+          "repaired",
+          "healthy",
+          "actions",
+          "failedActions",
+          "before",
+          "after"
+        ]
+      },
+      "events": [
+        "java.runtime.progress"
+      ]
+    }
+  },
+  "definitions": {
+    "config": {
+      "type": "object",
+      "required": [
+        "edition",
+        "skinId",
+        "selectedJavaVersion",
+        "selectedBedrockVersion",
+        "memoryMb",
+        "javaPath",
+        "showSnapshots"
+      ],
+      "properties": {
+        "edition": {
+          "enum": [
+            "java",
+            "bedrock"
+          ]
+        },
+        "skinId": {
+          "type": "string"
+        },
+        "selectedJavaVersion": {
+          "type": "string"
+        },
+        "selectedBedrockVersion": {
+          "type": "string"
+        },
+        "memoryMb": {
+          "type": "integer"
+        },
+        "javaPath": {
+          "type": "string"
+        },
+        "showSnapshots": {
+          "type": "boolean"
+        },
+        "windowMode": {
+          "enum": [
+            "default",
+            "custom",
+            "fullscreen"
+          ]
+        },
+        "windowWidth": {
+          "type": "integer"
+        },
+        "windowHeight": {
+          "type": "integer"
+        },
+        "verifyBeforeLaunch": {
+          "type": "boolean"
+        },
+        "showAprilFools": {
+          "type": "boolean"
+        },
+        "showLegacyVersions": {
+          "type": "boolean"
+        },
+        "autoSelectAfterInstall": {
+          "type": "boolean"
+        },
+        "downloadConcurrency": {
+          "type": "integer"
+        },
+        "animationsEnabled": {
+          "type": "boolean"
+        },
+        "transparencyEnabled": {
+          "type": "boolean"
+        },
+        "updateChannel": {
+          "enum": [
+            "stable",
+            "beta"
+          ]
+        },
+        "autoCheckUpdates": {
+          "type": "boolean"
+        },
+        "backupRetention": {
+          "type": "integer"
+        }
+      }
+    },
+    "bedrockCompatibility": {
+      "type": "object",
+      "required": [
+        "platform",
+        "arch",
+        "native",
+        "mode",
+        "compatibilityRequired",
+        "state",
+        "ready",
+        "installed",
+        "updateAvailable",
+        "installedVersion",
+        "compatible",
+        "runtime",
+        "requirements",
+        "blockedReasons",
+        "installPath",
+        "wrapperPath",
+        "entryPath",
+        "dataDir",
+        "notice",
+        "requiresMicrosoftAccount"
+      ],
+      "properties": {
+        "platform": {
+          "enum": [
+            "windows",
+            "linux",
+            "macos"
+          ]
+        },
+        "arch": {
+          "type": "string"
+        },
+        "native": {
+          "type": "boolean"
+        },
+        "mode": {
+          "enum": [
+            "native",
+            "wine-gdk",
+            "metal-wine"
+          ]
+        },
+        "compatibilityRequired": {
+          "type": "boolean"
+        },
+        "state": {
+          "enum": [
+            "native",
+            "ready",
+            "missing",
+            "incomplete",
+            "update_available",
+            "unsupported"
+          ]
+        },
+        "ready": {
+          "type": "boolean"
+        },
+        "installed": {
+          "type": "boolean"
+        },
+        "updateAvailable": {
+          "type": "boolean"
+        },
+        "installedVersion": {
+          "type": "string"
+        },
+        "compatible": {
+          "type": "boolean"
+        },
+        "runtime": {
+          "type": "object",
+          "required": [
+            "id",
+            "name",
+            "displayName",
+            "modeLabel",
+            "version",
+            "source",
+            "license",
+            "licenseUrl",
+            "summary",
+            "notes",
+            "packageBytes",
+            "installedBytes",
+            "diskRequirementBytes",
+            "archiveType",
+            "entryRelPath"
+          ]
+        },
+        "requirements": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "label",
+              "detail",
+              "satisfied",
+              "required"
+            ]
+          }
+        },
+        "blockedReasons": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "installPath": {
+          "type": "string"
+        },
+        "wrapperPath": {
+          "type": "string"
+        },
+        "entryPath": {
+          "type": "string"
+        },
+        "dataDir": {
+          "type": "string"
+        },
+        "notice": {
+          "type": "string"
+        },
+        "requiresMicrosoftAccount": {
+          "const": true
+        },
+        "alreadyInstalled": {
+          "type": "boolean"
+        },
+        "verified": {
+          "type": "boolean"
+        },
+        "downloadedBytes": {
+          "type": "integer"
+        },
+        "updated": {
+          "type": "boolean"
+        },
+        "checked": {
+          "type": "boolean"
+        },
+        "previousVersion": {
+          "type": "string"
+        },
+        "latestVersion": {
+          "type": "string"
+        },
+        "checkError": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

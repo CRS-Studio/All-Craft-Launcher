@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "platform": "linux",
+  "arch": [
+    "x86_64"
+  ],
+  "source": "src/bedrock_backend_linux.cpp",
+  "bedrock": {
+    "mode": "wine-gdk",
+    "native": false,
+    "requiresMicrosoftAccount": true,
+    "offlineLaunch": false,
+    "runtime": {
+      "id": "bedrock-on-linux",
+      "name": "BedrockOnLinux",
+      "version": "3.0.2",
+      "source": "https://github.com/Wyze3306/BedrockOnLinux",
+      "license": "MIT",
+      "licenseUrl": "https://github.com/Wyze3306/BedrockOnLinux/blob/main/LICENSE",
+      "packageUrl": "https://github.com/Wyze3306/BedrockOnLinux/releases/download/v3.0.2/BedrockOnLinux-3.0.2-x86_64.AppImage",
+      "packageSha256": "807f5b2aba78915bd6a8fd17f6c91f7ed3ac63e8702403af6b4b4cd03e574d4b",
+      "packageBytes": 176294392,
+      "installedBytes": 480000000,
+      "diskRequirementBytes": 8589934592,
+      "archiveType": "file",
+      "archiveFileName": "BedrockOnLinux-3.0.2-x86_64.AppImage",
+      "entryRelPath": "BedrockOnLinux-3.0.2-x86_64.AppImage"
+    },
+    "requirements": [
+      "x86_64 Linux",
+      "Vulkan 运行库",
+      "至少 8 GB 可用空间"
+    ],
+    "installRoot": "ACL/runtimes/linux-x86_64/bedrock-on-linux-3.0.2",
+    "wrapper": "ACL/runtimes/linux-x86_64/acl-bedrock-launch.sh",
+    "isolation": {
+      "BOL_HOME": "<install>/data",
+      "APPIMAGE_EXTRACT_AND_RUN": "1"
+    },
+    "launchArgs": [
+      "play"
+    ],
+    "autoUpdate": {
+      "enabled": true,
+      "strategy": "github-releases-feed",
+      "feed": "https://github.com/Wyze3306/BedrockOnLinux/releases.atom",
+      "assetPage": "https://github.com/Wyze3306/BedrockOnLinux/releases/expanded_assets/{tag}",
+      "cacheTtlSeconds": 3600,
+      "latestManifest": "ACL/runtime-latest.json",
+      "checkState": "ACL/runtime-release-check.json",
+      "manualOverride": "ACL/runtime-catalog.json",
+      "checkOnStartup": true,
+      "autoBeforeLaunch": true,
+      "atomicSwap": true,
+      "keepOldOnFailure": true,
+      "cleanupOldVersions": true
+    },
+    "build": {
+      "script": "scripts/build-core.sh"
+    }
+  }
+}

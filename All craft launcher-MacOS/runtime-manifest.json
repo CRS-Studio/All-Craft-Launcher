@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "platform": "macos",
+  "arch": [
+    "arm64"
+  ],
+  "source": "src/bedrock_backend_macos.cpp",
+  "bedrock": {
+    "mode": "metal-wine",
+    "native": false,
+    "requiresMicrosoftAccount": true,
+    "offlineLaunch": false,
+    "runtime": {
+      "id": "levilauncher-macos",
+      "name": "LeviLauncher",
+      "version": "1.2.0-beta.7",
+      "source": "https://github.com/LiteLDev/LeviLauncher",
+      "license": "GPL-3.0-only",
+      "licenseUrl": "https://github.com/LiteLDev/LeviLauncher/blob/main/COPYING",
+      "packageUrl": "https://github.com/LiteLDev/LeviLauncher/releases/download/v1.2.0-beta.7/LeviLauncher-macos-arm64-installer.dmg",
+      "packageSha256": "cfba4bb5aa47000d31fec9762a9e3dec628879693fad3b082cc021db4a012efa",
+      "packageBytes": 26976240,
+      "installedBytes": 160000000,
+      "diskRequirementBytes": 8589934592,
+      "archiveType": "dmg",
+      "archiveFileName": "LeviLauncher-1.2.0-beta.7-macos-arm64.dmg",
+      "entryRelPath": "LeviLauncher.app/Contents/MacOS/LeviLauncher"
+    },
+    "requirements": [
+      "Apple 芯片 arm64",
+      "macOS 15 或更高版本",
+      "Rosetta 2",
+      "至少 8 GB 可用空间"
+    ],
+    "installRoot": "ACL/runtimes/macos-arm64/levilauncher-1.2.0-beta.7",
+    "wrapper": "ACL/runtimes/macos-arm64/acl-bedrock-launch.command",
+    "isolation": {
+      "HOME": "<install>/data/home",
+      "APPDATA": "<install>/data/appdata",
+      "LOCALAPPDATA": "<install>/data/localappdata"
+    },
+    "launchArgs": [
+      "launch",
+      "--json"
+    ],
+    "autoUpdate": {
+      "enabled": true,
+      "strategy": "github-releases-feed",
+      "feed": "https://github.com/LiteLDev/LeviLauncher/releases.atom",
+      "assetPage": "https://github.com/LiteLDev/LeviLauncher/releases/expanded_assets/{tag}",
+      "cacheTtlSeconds": 3600,
+      "latestManifest": "ACL/runtime-latest.json",
+      "checkState": "ACL/runtime-release-check.json",
+      "manualOverride": "ACL/runtime-catalog.json",
+      "checkOnStartup": true,
+      "autoBeforeLaunch": true,
+      "atomicSwap": true,
+      "keepOldOnFailure": true,
+      "cleanupOldVersions": true
+    },
+    "build": {
+      "script": "scripts/build-core.sh"
+    }
+  }
+}

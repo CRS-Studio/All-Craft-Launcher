@@ -1,0 +1,114 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      enable_linux_shell:
+        description: Build the Linux Tauri shell
+        type: boolean
+        default: false
+      enable_macos_core:
+        description: Build acl_core on macOS
+        type: boolean
+        default: false
+
+jobs:
+  core-linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch pinned C++ dependencies
+        run: bash scripts/setup-deps-linux.sh
+      - name: Build and test acl_core
+        run: |
+          cmake -S shared/core -B shared/core/build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build shared/core/build/linux -j2
+          ctest --test-dir shared/core/build/linux --output-on-failure
+
+  ui-build:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.7.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: shared/ui/pnpm-lock.yaml
+      - run: pnpm --dir shared/ui install --frozen-lockfile
+      - run: pnpm --dir shared/ui build
+
+  core-windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: false
+          install: mingw-w64-x86_64-gcc mingw-w64-x86_64-cmake mingw-w64-x86_64-ninja unzip
+      - name: Fetch pinned C++ dependencies
+        run: |
+          mkdir -p "$RUNNER_TEMP/acl-deps/nlohmann/include/nlohmann"
+          curl -fsSL https://github.com/nlohmann/json/releases/download/v3.11.3/json.hpp -o "$RUNNER_TEMP/acl-deps/nlohmann/include/nlohmann/json.hpp"
+          curl -fsSL https://github.com/google/googletest/archive/refs/tags/v1.14.0.zip -o "$RUNNER_TEMP/gtest.zip"
+          unzip -q "$RUNNER_TEMP/gtest.zip" -d "$RUNNER_TEMP/acl-deps"
+          mv "$RUNNER_TEMP/acl-deps/googletest-1.14.0" "$RUNNER_TEMP/acl-deps/googletest"
+      - name: Build acl_core
+        run: |
+          export ACL_DEPS_ROOT="$(cygpath -m "$RUNNER_TEMP/acl-deps")"
+          cmake -S shared/core -B shared/core/build/windows -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXE_LINKER_FLAGS="-static -static-libgcc -static-libstdc++"
+          cmake --build shared/core/build/windows -j2
+
+  core-macos:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.enable_macos_core }}
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build tools
+        run: brew install ninja
+      - name: Fetch pinned C++ dependencies
+        run: |
+          export ACL_DEPS_ROOT="$RUNNER_TEMP/acl-deps"
+          mkdir -p "$ACL_DEPS_ROOT/nlohmann/include/nlohmann" "$ACL_DEPS_ROOT/googletest"
+          curl -fsSL https://github.com/nlohmann/json/releases/download/v3.11.3/json.hpp -o "$ACL_DEPS_ROOT/nlohmann/include/nlohmann/json.hpp"
+          curl -fsSL https://github.com/google/googletest/archive/refs/tags/v1.14.0.tar.gz -o "$ACL_DEPS_ROOT/googletest/v1.14.0.tar.gz"
+          tar -xzf "$ACL_DEPS_ROOT/googletest/v1.14.0.tar.gz" -C "$ACL_DEPS_ROOT/googletest" --strip-components=1
+          cmake -S shared/core -B shared/core/build/macos -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build shared/core/build/macos -j3
+          ctest --test-dir shared/core/build/macos --output-on-failure
+
+  shell-linux:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.enable_linux_shell }}
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.7.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux desktop dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf libsoup-3.0-dev
+      - name: Fetch pinned C++ dependencies
+        run: bash scripts/setup-deps-linux.sh
+      - name: Build acl_core
+        run: |
+          cmake -S shared/core -B shared/core/build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build shared/core/build/linux -j2
+      - name: Build shell
+        run: |
+          pnpm --dir shared/ui install --frozen-lockfile
+          pnpm --dir shared/shell install --frozen-lockfile
+          pnpm --dir shared/shell tauri build --debug --no-bundle
