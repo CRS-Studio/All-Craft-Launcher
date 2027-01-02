@@ -6415,7 +6415,7 @@ export function cancelJavaInstall(): void {
   }
   cancelledJavaInstallRequests.add(task.requestId)
   javaInstallTask.value = null
-  showAppToast('正在取消并清理本次下载的全部文件')
+  showAppToast('已取消下载')
   const cancelledId = task.id
   const wait = (async () => {
     // The core kills the installer process tree, removes every version created

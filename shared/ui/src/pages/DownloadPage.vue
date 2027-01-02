@@ -2294,7 +2294,7 @@ async function confirmResourceInstall(): Promise<void> {
       resourceVersionLoading.value = false
       resourceDialogOpen.value = false
       noticeError.value = false
-      notice.value = english ? 'Download cancelled' : '已取消下载并删除文件'
+      notice.value = english ? 'Download cancelled' : '已取消下载'
     }
   } finally {
     resourceInstalling.value = false
